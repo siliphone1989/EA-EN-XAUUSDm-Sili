@@ -80,7 +80,10 @@ input ENUM_BBTP        InpBBTarget         = BBTP_MIDDLE;   // Reversal TP: midd
 input double           InpBBRR             = 2.0;           // RR used for breakout and BBTP_RR
 input double           InpBBSlBufAtr       = 0.25;          // SL buffer beyond signal candle (ATR of that TF x)
 input double           InpBBMaxSlAtr       = 3.0;           // Skip if SL wider than this (ATR x)
-input double           InpBBMinRR          = 1.0;           // Skip if reward/risk below this
+input double           InpBBMinRR          = 1.0;
+input int              InpBBFixedPts       = 1000;          // >0: fixed 1R in POINTS (SL = 1R, TP = InpBBFixedRR x R). 1000 pts = $1.00 on XAUUSDm (3 digits). 0 = structure-based SL/TP
+input double           InpBBFixedRR        = 3.0;           // Fixed-R mode: TP = this x R (3.0 = 1:3)
+input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed-R mode: skip if spread > this % of R (200 pts spread vs 1000 pts R = 20%)           // Skip if reward/risk below this
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
 input group "=== EMA / RSI ==="
@@ -1073,13 +1076,24 @@ int OpenBB(const bool isLong, const int src, const string tag)
 
    double slp = isLong ? b.low - b.atr * InpBBSlBufAtr : b.high + b.atr * InpBBSlBufAtr;
    double slD = MathMax(MathAbs(entry - slp), minD);
-   if(slD > b.atr * InpBBMaxSlAtr)
+   bool fixedR = (InpBBFixedPts > 0);
+   if(fixedR)
      {
-      g_lastAction = "skip " + side + " " + tag + ": SL too wide";
-      return R_FINAL;
+      slD = MathMax(InpBBFixedPts * _Point, minD);   // fixed 1R in points
+      if((ask - bid) > slD * InpBBMaxSpreadPctR / 100.0)
+        {
+         g_lastAction = StringFormat("skip %s %s: spread %.0f%% of R", side, tag, (ask - bid) / slD * 100.0);
+         return R_FINAL;
+        }
      }
+   else
+      if(slD > b.atr * InpBBMaxSlAtr)
+        {
+         g_lastAction = "skip " + side + " " + tag + ": SL too wide";
+         return R_FINAL;
+        }
    double tgt = 0;
-   if(!b.breakout)
+   if(!b.breakout && !fixedR)
      {
       if(InpBBTarget == BBTP_MIDDLE)
          tgt = b.mid;
@@ -1087,8 +1101,8 @@ int OpenBB(const bool isLong, const int src, const string tag)
          if(InpBBTarget == BBTP_OPPOSITE)
             tgt = isLong ? b.upper : b.lower;
      }
-   double tpD = slD * InpBBRR;
-   if(tgt > 0 && ((isLong && tgt > entry) || (!isLong && tgt < entry)))
+   double tpD = slD * (fixedR ? InpBBFixedRR : InpBBRR);
+   if(!fixedR && tgt > 0 && ((isLong && tgt > entry) || (!isLong && tgt < entry)))
       tpD = MathAbs(tgt - entry);
    tpD = MathMax(tpD, minD);
    if(tpD / slD < InpBBMinRR)
