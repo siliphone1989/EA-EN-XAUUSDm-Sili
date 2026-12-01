@@ -44,11 +44,16 @@ input bool             InpSimpleMode       = true;          // true = open ONE o
 input double           InpSimpleLot        = 0.01;          // Lot per order
 input double           InpSimpleSL         = 8.0;           // SL distance in PRICE units (USD), e.g. 8.0 = $8
 input double           InpSimpleTP         = 12.0;          // TP distance in PRICE units (USD), e.g. 12.0 = $12
+input double           InpSimpleSlH1       = 12.0;          // SL for H1 signals (USD)
+input double           InpSimpleTpH1       = 20.0;          // TP for H1 signals (USD)
+input double           InpSimpleSlH4       = 20.0;          // SL for H4 signals (USD)
+input double           InpSimpleTpH4       = 35.0;          // TP for H4 signals (USD)
+input int              InpMaxOpenTotal     = 2;             // Simple mode: max open orders in total (1 per signal source)
 
 input group "=== Which signals open orders ==="
 input bool             InpTradeM15         = true;          // Trade BUY/SELL (M15)
-input bool             InpTradeH1          = false;         // Trade ACTION BUY/SELL (H1)
-input bool             InpTradeH4          = false;         // Trade ACTION BUY/SELL (H4)
+input bool             InpTradeH1          = true;          // Trade ACTION BUY/SELL (H1)
+input bool             InpTradeH4          = true;          // Trade ACTION BUY/SELL (H4)
 input bool             InpTradeFollow      = true;          // Trade F-BUY / F-SELL (follow trend, M15)
 input bool             InpTradeMega        = true;          // Trade MEGA BUY/SELL (Big Volume, safe-exit mode)
 input bool             InpRequireFib       = false;         // Require valid H4 Fib TP (false = fallback RR TP like latest Pine)
@@ -276,6 +281,22 @@ int CountPos()
       if(tk == 0)
          continue;
       if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol)
+         c++;
+     }
+   return c;
+  }
+
+int CountPosTag(const string tag)
+  {
+   int c = 0;
+   string pre = InpComment + "-" + tag;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0)
+         continue;
+      if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol &&
+         StringFind(PositionGetString(POSITION_COMMENT), pre) == 0)
          c++;
      }
    return c;
@@ -794,14 +815,25 @@ double MinStopDist()
   }
 
 //--- SIMPLE MODE: one market order, fixed SL/TP in price units, no extra filters
-int OpenSimple(const bool isLong, const string tag)
+int OpenSimple(const bool isLong, const string tag, const int src)
   {
    string side = isLong ? "BUY" : "SELL";
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double entry = isLong ? ask : bid;
    double minD = MinStopDist();
    int dg = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
-   double slD = MathMax(InpSimpleSL, minD), tpD = MathMax(InpSimpleTP, minD);
+   double slIn = InpSimpleSL, tpIn = InpSimpleTP;
+   if(src == SRC_H1)
+     {
+      slIn = InpSimpleSlH1;
+      tpIn = InpSimpleTpH1;
+     }
+   if(src == SRC_H4)
+     {
+      slIn = InpSimpleSlH4;
+      tpIn = InpSimpleTpH4;
+     }
+   double slD = MathMax(slIn, minD), tpD = MathMax(tpIn, minD);
    double sl = NormalizeDouble(isLong ? entry - slD : entry + slD, dg);
    double tp = NormalizeDouble(isLong ? entry + tpD : entry - tpD, dg);
 
@@ -845,7 +877,7 @@ int OpenSetup(const bool isLong, const int src)
 
    if(g_paused)
       return R_RETRY;
-   if(CountPos() > 0)
+   if(InpSimpleMode ? (CountPosTag(tag) > 0 || CountPos() >= InpMaxOpenTotal) : (CountPos() > 0))
      {
       g_lastAction = "skip " + side + " " + tag + ": in trade";
       return R_FINAL;
@@ -869,7 +901,7 @@ int OpenSetup(const bool isLong, const int src)
       return R_RETRY;
      }
    if(InpSimpleMode)
-      return OpenSimple(isLong, tag);
+      return OpenSimple(isLong, tag, src);
    if(InpBlockEntryOnFlip && InpExitOnGsrFlip && !mega && g_ctx.gsrOK &&
       ((isLong && g_ctx.gsrUp) || (!isLong && g_ctx.gsrDown)))
      {
