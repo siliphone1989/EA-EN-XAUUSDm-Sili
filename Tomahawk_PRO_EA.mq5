@@ -80,10 +80,13 @@ input ENUM_BBTP        InpBBTarget         = BBTP_MIDDLE;   // Reversal TP: midd
 input double           InpBBRR             = 2.0;           // RR used for breakout and BBTP_RR
 input double           InpBBSlBufAtr       = 0.25;          // SL buffer beyond signal candle (ATR of that TF x)
 input double           InpBBMaxSlAtr       = 3.0;           // Skip if SL wider than this (ATR x)
-input double           InpBBMinRR          = 1.0;
-input int              InpBBFixedPts       = 10000;          // >0: fixed 1R in POINTS (SL = 1R, TP = InpBBFixedRR x R). 10000 pts = $10.00 on XAUUSDm (3 digits). 0 = structure-based SL/TP
-input double           InpBBFixedRR        = 3.0;           // Fixed-R mode: TP = this x R (3.0 = 1:3)
-input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed-R mode: skip if spread > this % of R (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
+input double           InpBBMinRR          = 0.9;
+input bool             InpBBFixedMode      = true;          // true = SL/TP in POINTS per timeframe group below; false = structure SL + band/RR targets
+input int              InpBBSlPtsM         = 10000;         // BBM (M5, M15): SL in points (10000 pts = $10 on XAUUSDm)
+input int              InpBBTpPtsM         = 10000;         // BBM (M5, M15): TP in points
+input int              InpBBSlPtsH         = 10000;         // BBH (H1, H4): SL in points
+input int              InpBBTpPtsH         = 20000;         // BBH (H1, H4): TP in points
+input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed mode: skip if spread > this % of SL (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
 input group "=== EMA / RSI ==="
@@ -1078,10 +1081,11 @@ int OpenBB(const bool isLong, const int src, const string tag)
 
    double slp = isLong ? b.low - b.atr * InpBBSlBufAtr : b.high + b.atr * InpBBSlBufAtr;
    double slD = MathMax(MathAbs(entry - slp), minD);
-   bool fixedR = (InpBBFixedPts > 0);
+   bool fixedR = InpBBFixedMode;
+   bool hiTF = (idx >= 2);   // BBH = H1/H4, BBM = M5/M15
    if(fixedR)
      {
-      slD = MathMax(InpBBFixedPts * _Point, minD);   // fixed 1R in points
+      slD = MathMax((hiTF ? InpBBSlPtsH : InpBBSlPtsM) * _Point, minD);   // fixed SL in points
       if((ask - bid) > slD * InpBBMaxSpreadPctR / 100.0)
         {
          g_lastAction = StringFormat("skip %s %s: spread %.0f%% of R", side, tag, (ask - bid) / slD * 100.0);
@@ -1103,7 +1107,7 @@ int OpenBB(const bool isLong, const int src, const string tag)
          if(InpBBTarget == BBTP_OPPOSITE)
             tgt = isLong ? b.upper : b.lower;
      }
-   double tpD = slD * (fixedR ? InpBBFixedRR : InpBBRR);
+   double tpD = fixedR ? MathMax((hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point, minD) : slD * InpBBRR;
    if(!fixedR && tgt > 0 && ((isLong && tgt > entry) || (!isLong && tgt < entry)))
       tpD = MathAbs(tgt - entry);
    tpD = MathMax(tpD, minD);
