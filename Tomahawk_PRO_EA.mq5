@@ -34,6 +34,7 @@ input int              InpMaxSpreadPts     = 400;           // Max spread (point
 input int              InpDeviation        = 30;            // Max slippage (points)
 input int              InpCooldownSec      = 60;            // Cooldown after opening a setup (sec)
 input bool             InpStartPaused      = false;         // Start in PAUSE mode
+input bool             InpDebugLog         = true;          // Print signal diagnostics every new M15 bar (Experts tab)
 input bool             InpTestOrderNow     = false;         // TEST: open ONE order right now (needs SIMPLE MODE), then turn off
 input bool             InpTestBuy          = true;          // TEST order side: true = BUY, false = SELL
 input bool             InpLevelMode        = false;         // TEST ONLY: enter whenever signal is ON (chases the move!). false = like TradingView labels
@@ -69,6 +70,7 @@ input bool             InpUseGSR           = true;          // Use GSR filter
 input string           InpSilverSymbol     = "XAGUSDm";     // Silver symbol (same suffix as gold)
 input bool             InpGsrPineMode      = true;          // true = same as TradingView Pine: compare with value N CHART bars ago
 input ENUM_TIMEFRAMES  InpGsrChartTF       = PERIOD_H1;     // Chart timeframe you watch in TradingView (Pine mode)
+input int              InpDayCloseHour     = 22;            // Daily bar close hour (broker server time). TradingView/OANDA = 17:00 New York = 22:00 GMT (21:00 in summer)
 input int              InpGsrLookback      = 10;            // GSR %change lookback (Pine mode: chart bars; else D1 bars)
 input double           InpGsrUpPct         = 0.6;           // GSR UP >= %  => SELL bias
 input double           InpGsrDnPct         = 0.6;           // GSR DOWN <= % => BUY bias
@@ -205,6 +207,7 @@ string   g_lastResult = "-";
 int      g_setupSrc = -1, g_setupLegs = 0;
 bool     g_tp1Done = false;
 bool     g_testDone = false;
+datetime g_dbgBar = 0;
 double   g_riskDist = 0;          // initial SL distance of current setup (1R)
 double   g_tp1Price = 0;
 bool     g_folBuy = false, g_folSell = false;
@@ -357,13 +360,56 @@ bool Trend(const TFH &h, const int shift, TrendState &t)
    return true;
   }
 
+//--- TradingView-style daily series: daily bar closes at InpDayCloseHour (server time)
+datetime DailyCloseTime(const datetime t)
+  {
+   MqlDateTime d;
+   TimeToStruct(t, d);
+   datetime cut = t - (d.hour * 3600 + d.min * 60 + d.sec) + InpDayCloseHour * 3600;
+   return (t < cut) ? cut : cut + 86400;
+  }
+
+double GsrRatioAt(const datetime t)
+  {
+   datetime e = DailyCloseTime(t);
+   double g, sv;
+   if(e > TimeCurrent())   // that daily bar is still forming -> live value (same as Pine on the realtime bar)
+     {
+      g = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      sv = SymbolInfoDouble(g_silver, SYMBOL_BID);
+     }
+   else                    // completed daily bar -> its close
+     {
+      int ig = iBarShift(_Symbol, PERIOD_H1, e - 1, false), is = iBarShift(g_silver, PERIOD_H1, e - 1, false);
+      if(ig < 0 || is < 0)
+         return 0;
+      g = iClose(_Symbol, PERIOD_H1, ig);
+      sv = iClose(g_silver, PERIOD_H1, is);
+     }
+   return (sv > 0) ? g / sv : 0;
+  }
+
 //--- GSR context at a given time (slow context, D1 based)
 void GetCtx(const datetime tm, Ctx &c)
   {
    c.gsrOK = false; c.gsrUp = false; c.gsrDown = false;
    c.gsr = 0; c.gsrChg = 0;
 
-   // ---- GSR (D1)
+   // ---- GSR
+   if(g_gsrOn && InpGsrPineMode)
+     {
+      datetime tPrev = tm - (datetime)((long)InpGsrLookback * PeriodSeconds(InpGsrChartTF));
+      double r0 = GsrRatioAt(tm), r1 = GsrRatioAt(tPrev);
+      if(r0 > 0 && r1 > 0)
+        {
+         c.gsr = r0;
+         c.gsrChg = (r0 - r1) / r1 * 100.0;
+         c.gsrUp = c.gsrChg >= InpGsrUpPct;
+         c.gsrDown = c.gsrChg <= -InpGsrDnPct;
+         c.gsrOK = true;
+        }
+     }
+   else
    if(g_gsrOn)
      {
       int i0 = iBarShift(_Symbol, PERIOD_D1, tm, false);
@@ -1494,6 +1540,19 @@ void Process()
    Evaluate(trig);
    ManagePositions();
 
+   if(InpDebugLog)
+     {
+      datetime bt0 = iTime(_Symbol, g_h[0].tf, 0);
+      if(bt0 != g_dbgBar)
+        {
+         g_dbgBar = bt0;
+         Print(StringFormat("DBG %s | M15 bull=%d bear=%d rsi=%.1f spr=%.2f%% | GSR chg=%.2f%% up=%d dn=%d | now B=%d S=%d prev B=%d S=%d | trig B=%d S=%d FB=%d FS=%d MB=%d MS=%d",
+                            TimeToString(TimeCurrent(), TIME_DATE | TIME_MINUTES), (int)g_ts[0].bullOK, (int)g_ts[0].bearOK, g_ts[0].rsi, g_ts[0].spread,
+                            g_ctx.gsrChg, (int)g_ctx.gsrUp, (int)g_ctx.gsrDown, (int)g_now[0].buy, (int)g_now[0].sell, (int)g_prev[0].buy, (int)g_prev[0].sell,
+                            (int)trig[0][0], (int)trig[0][1], (int)trig[4][0], (int)trig[4][1], (int)trig[3][0], (int)trig[3][1]));
+        }
+     }
+
    // one-shot test order (independent of signals)
    if(InpTestOrderNow && !g_testDone && !g_paused)
      {
@@ -1519,6 +1578,7 @@ void Process()
          if(!trig[i][d] || bt == g_lastTrig[i][d])
             continue;
          int r = OpenSetup(d == 0, i);
+         Print("Tomahawk: signal src=", i, " ", d == 0 ? "BUY" : "SELL", " -> result=", r, " | ", g_lastAction);
          if(r != R_RETRY)
             g_lastTrig[i][d] = bt;
         }
