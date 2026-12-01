@@ -44,17 +44,17 @@ input bool             InpLevelMode        = false;         // TEST ONLY: enter 
 input group "=== SIMPLE MODE (easy: 1 order, fixed SL/TP) ==="
 input bool             InpSimpleMode       = true;          // true = open ONE order per signal, fixed SL/TP, no extra filters
 input double           InpSimpleLot        = 0.01;          // Lot per order
-input double           InpSimpleSL         = 8.0;           // SL distance in PRICE units (USD), e.g. 8.0 = $8
+input double           InpSimpleSL         = 10.0;           // SL distance in PRICE units (USD), e.g. 8.0 = $8
 input double           InpSimpleTP         = 12.0;          // TP distance in PRICE units (USD), e.g. 12.0 = $12
-input double           InpSimpleSlH1       = 12.0;          // SL for H1 signals (USD)
+input double           InpSimpleSlH1       = 10.0;          // SL for H1 signals (USD)
 input double           InpSimpleTpH1       = 20.0;          // TP for H1 signals (USD)
-input double           InpSimpleSlH4       = 20.0;          // SL for H4 signals (USD)
+input double           InpSimpleSlH4       = 10.0;          // SL for H4 signals (USD)
 input double           InpSimpleTpH4       = 35.0;          // TP for H4 signals (USD)
 input bool             InpSimpleUseRR      = true;          // TP = SL x RR (ignores the fixed TP values above)
-input double           InpRRNormal         = 2.0;           // RR for a normal signal (TP = 2 x SL)
+input double           InpRRNormal         = 3.0;           // RR for a normal signal (TP = 2 x SL)
 input double           InpRRFull           = 3.0;           // RR when ALL conditions agree (TP = 3 x SL)
 input double           InpFullConfScore    = 1.0;           // Score needed for "ALL conditions" (1.00 = Trend+RSI zone+GSR+Volume+Fib all agree)
-input int              InpMaxOpenTotal     = 4;             // Simple mode: max open orders in total (1 per signal source)
+input int              InpMaxOpenTotal     = 2;             // Simple mode: max open orders in total (1 per signal source)
 
 input group "=== Which signals open orders ==="
 input bool             InpTradeM15         = true;          // Trade BUY/SELL (M15)
@@ -81,9 +81,9 @@ input double           InpBBRR             = 2.0;           // RR used for break
 input double           InpBBSlBufAtr       = 0.25;          // SL buffer beyond signal candle (ATR of that TF x)
 input double           InpBBMaxSlAtr       = 3.0;           // Skip if SL wider than this (ATR x)
 input double           InpBBMinRR          = 1.0;
-input int              InpBBFixedPts       = 1000;          // >0: fixed 1R in POINTS (SL = 1R, TP = InpBBFixedRR x R). 1000 pts = $1.00 on XAUUSDm (3 digits). 0 = structure-based SL/TP
+input int              InpBBFixedPts       = 10000;          // >0: fixed 1R in POINTS (SL = 1R, TP = InpBBFixedRR x R). 10000 pts = $10.00 on XAUUSDm (3 digits). 0 = structure-based SL/TP
 input double           InpBBFixedRR        = 3.0;           // Fixed-R mode: TP = this x R (3.0 = 1:3)
-input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed-R mode: skip if spread > this % of R (200 pts spread vs 1000 pts R = 20%)           // Skip if reward/risk below this
+input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed-R mode: skip if spread > this % of R (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
 input group "=== EMA / RSI ==="
@@ -154,8 +154,8 @@ input int              InpBeOffsetPts      = 20;            // BE offset (points
 input bool             InpUseTrailing      = true;          // Use trailing SL
 input bool             InpTrailOnTP1       = true;          // Start trailing after TP1
 input double           InpTrailAtrMult     = 1.5;           // Trail = ATR x
-input double           InpMaxRiskCapPct    = 10.0;          // Skip trade if SL loss > this % of equity (0=off)
-input double           InpMaxDailyLossPct  = 5.0;           // Stop opening new trades if today's loss >= this % of balance (0=off)
+input double           InpMaxRiskCapPct    = 15.0;          // Skip trade if SL loss > this % of equity (0=off)
+input double           InpMaxDailyLossPct  = 15.0;           // Stop opening new trades if today's loss >= this % of balance (0=off)
 
 input group "=== Dashboard ==="
 input bool             InpShowDash         = true;          // Show dashboard
