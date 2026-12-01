@@ -48,6 +48,10 @@ input double           InpSimpleSlH1       = 12.0;          // SL for H1 signals
 input double           InpSimpleTpH1       = 20.0;          // TP for H1 signals (USD)
 input double           InpSimpleSlH4       = 20.0;          // SL for H4 signals (USD)
 input double           InpSimpleTpH4       = 35.0;          // TP for H4 signals (USD)
+input bool             InpSimpleUseRR      = true;          // TP = SL x RR (ignores the fixed TP values above)
+input double           InpRRNormal         = 2.0;           // RR for a normal signal (TP = 2 x SL)
+input double           InpRRFull           = 3.0;           // RR when ALL conditions agree (TP = 3 x SL)
+input double           InpFullConfScore    = 1.0;           // Score needed for "ALL conditions" (1.00 = Trend+RSI zone+GSR+Volume+Fib all agree)
 input int              InpMaxOpenTotal     = 2;             // Simple mode: max open orders in total (1 per signal source)
 
 input group "=== Which signals open orders ==="
@@ -814,7 +818,14 @@ double MinStopDist()
    return MathMax(MathMax(stops, frz), sp) + 2 * _Point;
   }
 
-//--- SIMPLE MODE: one market order, fixed SL/TP in price units, no extra filters
+//--- "100% conditions": dashboard score of the signal's side reaches InpFullConfScore
+bool FullConfluence(const bool isLong)
+  {
+   double sc = isLong ? g_totBull : g_totBear;
+   return sc >= InpFullConfScore - 1e-6;
+  }
+
+//--- SIMPLE MODE: one market order, SL in price units, TP = SL x RR (3R when all conditions agree)
 int OpenSimple(const bool isLong, const string tag, const int src)
   {
    string side = isLong ? "BUY" : "SELL";
@@ -834,6 +845,12 @@ int OpenSimple(const bool isLong, const string tag, const int src)
       tpIn = InpSimpleTpH4;
      }
    double slD = MathMax(slIn, minD), tpD = MathMax(tpIn, minD);
+   bool full = FullConfluence(isLong);
+   if(InpSimpleUseRR)
+      tpD = MathMax(slD * (full ? InpRRFull : InpRRNormal), minD);
+   else
+      if(full)
+         tpD = MathMax(slD * InpRRFull, minD);
    double sl = NormalizeDouble(isLong ? entry - slD : entry + slD, dg);
    double tp = NormalizeDouble(isLong ? entry + tpD : entry - tpD, dg);
 
@@ -860,7 +877,7 @@ int OpenSimple(const bool isLong, const string tag, const int src)
       g_tp1Done = false;
       g_tp1Price = 0;
       g_riskDist = 0;
-      g_lastAction = StringFormat("%s %s %.2f lot OK", side, tag, vol);
+      g_lastAction = StringFormat("%s %s %.2f lot OK RR 1:%.1f%s", side, tag, vol, tpD / slD, full ? " FULL" : "");
       Print("Tomahawk SIMPLE: ", g_lastAction, " entry=", DoubleToString(entry, dg), " SL=", DoubleToString(sl, dg), " TP=", DoubleToString(tp, dg));
       return R_OPENED;
      }
@@ -968,7 +985,7 @@ int OpenSetup(const bool isLong, const int src)
             g_lastAction = "skip " + side + " " + tag + ": no Fib TP";
             return R_FINAL;
            }
-         double rr = MathMax(slDist, minD) * InpFallbackRR;
+         double rr = MathMax(slDist, minD) * (FullConfluence(isLong) ? InpRRFull : InpFallbackRR);
          for(int i = 0; i < 3; i++)
             tp[i] = isLong ? entry + rr * (i + 1) : entry - rr * (i + 1);
         }
