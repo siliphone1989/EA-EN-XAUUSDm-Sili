@@ -217,6 +217,7 @@ int      g_setupSrc = -1, g_setupLegs = 0;
 bool     g_tp1Done = false;
 bool     g_testDone = false;
 datetime g_dbgBar = 0;
+datetime g_backoffUntil = 0;   // after a failed order, wait before trying again
 double   g_riskDist = 0;          // initial SL distance of current setup (1R)
 double   g_tp1Price = 0;
 bool     g_folBuy = false, g_folSell = false;
@@ -818,6 +819,19 @@ double MinStopDist()
    return MathMax(MathMax(stops, frz), sp) + 2 * _Point;
   }
 
+//--- result code after a failed order: market closed / close-only => drop the signal, otherwise back off 30 s
+int FailResult()
+  {
+   uint rc = g_trade.ResultRetcode();
+   g_backoffUntil = TimeCurrent() + 30;
+   if(rc == TRADE_RETCODE_MARKET_CLOSED || rc == TRADE_RETCODE_CLOSE_ONLY)
+     {
+      g_lastAction = "market closed - signal skipped";
+      return R_FINAL;
+     }
+   return R_RETRY;
+  }
+
 //--- "100% conditions": dashboard score of the signal's side reaches InpFullConfScore
 bool FullConfluence(const bool isLong)
   {
@@ -883,7 +897,7 @@ int OpenSimple(const bool isLong, const string tag, const int src)
      }
    g_lastAction = StringFormat("order failed %s %s (%d)", side, tag, g_trade.ResultRetcode());
    Print("Tomahawk SIMPLE: order failed retcode=", g_trade.ResultRetcode(), " ", g_trade.ResultRetcodeDescription());
-   return R_RETRY;
+   return FailResult();
   }
 
 int OpenSetup(const bool isLong, const int src)
@@ -899,7 +913,7 @@ int OpenSetup(const bool isLong, const int src)
       g_lastAction = "skip " + side + " " + tag + ": in trade";
       return R_FINAL;
      }
-   if(TimeCurrent() - g_lastOpenTime < InpCooldownSec)
+   if(TimeCurrent() - g_lastOpenTime < InpCooldownSec || TimeCurrent() < g_backoffUntil)
       return R_RETRY;
    if(InpMaxDailyLossPct > 0 && g_stNet <= -AccountInfoDouble(ACCOUNT_BALANCE) * InpMaxDailyLossPct / 100.0)
      {
@@ -1064,7 +1078,7 @@ int OpenSetup(const bool isLong, const int src)
       return R_OPENED;
      }
    g_lastAction = "order failed " + side + " " + tag;
-   return R_RETRY;
+   return FailResult();
   }
 
 //==================================================================
