@@ -24,6 +24,8 @@
 //  INPUTS
 //==================================================================
 enum ENUM_LOTMODE { LOT_FIXED = 0, LOT_RISK = 1 };
+enum ENUM_BBMODE  { BB_REVERSAL = 0, BB_BREAKOUT = 1, BB_BOTH = 2 };
+enum ENUM_BBTP    { BBTP_MIDDLE = 0, BBTP_OPPOSITE = 1, BBTP_RR = 2 };
 
 input group "=== General ==="
 input long             InpMagic            = 20261120;      // Magic number
@@ -52,7 +54,7 @@ input bool             InpSimpleUseRR      = true;          // TP = SL x RR (ign
 input double           InpRRNormal         = 2.0;           // RR for a normal signal (TP = 2 x SL)
 input double           InpRRFull           = 3.0;           // RR when ALL conditions agree (TP = 3 x SL)
 input double           InpFullConfScore    = 1.0;           // Score needed for "ALL conditions" (1.00 = Trend+RSI zone+GSR+Volume+Fib all agree)
-input int              InpMaxOpenTotal     = 2;             // Simple mode: max open orders in total (1 per signal source)
+input int              InpMaxOpenTotal     = 4;             // Simple mode: max open orders in total (1 per signal source)
 
 input group "=== Which signals open orders ==="
 input bool             InpTradeM15         = true;          // Trade BUY/SELL (M15)
@@ -61,6 +63,25 @@ input bool             InpTradeH4          = true;          // Trade ACTION BUY/
 input bool             InpTradeFollow      = true;          // Trade F-BUY / F-SELL (follow trend, M15)
 input bool             InpTradeMega        = true;          // Trade MEGA BUY/SELL (Big Volume, safe-exit mode)
 input bool             InpRequireFib       = false;         // Require valid H4 Fib TP (false = fallback RR TP like latest Pine)
+
+input group "=== Bollinger Bands entries (BB) ==="
+input bool             InpBB_M5            = true;          // Trade BB signals on M5
+input bool             InpBB_M15           = true;          // Trade BB signals on M15
+input bool             InpBB_H1            = true;          // Trade BB signals on H1
+input bool             InpBB_H4            = true;          // Trade BB signals on H4
+input int              InpBBPeriod         = 20;            // BB period
+input double           InpBBDev            = 2.0;           // BB deviation
+input ENUM_BBMODE      InpBBMode           = BB_REVERSAL;   // REVERSAL = fade the band, BREAKOUT = squeeze break, BOTH
+input bool             InpBBNeedCandle     = true;          // Reversal: signal candle must close in trade direction
+input bool             InpBBTrendFilter    = false;         // Reversal: skip if M15 EMA stack is strongly against
+input int              InpBBSqueezeBars    = 50;            // Breakout: squeeze = bandwidth near the lowest of N bars
+input double           InpBBSqueezeTol     = 1.2;           // Breakout: tolerance (x lowest bandwidth)
+input ENUM_BBTP        InpBBTarget         = BBTP_MIDDLE;   // Reversal TP: middle band / opposite band / RR
+input double           InpBBRR             = 2.0;           // RR used for breakout and BBTP_RR
+input double           InpBBSlBufAtr       = 0.25;          // SL buffer beyond signal candle (ATR of that TF x)
+input double           InpBBMaxSlAtr       = 3.0;           // Skip if SL wider than this (ATR x)
+input double           InpBBMinRR          = 1.0;           // Skip if reward/risk below this
+input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
 input group "=== EMA / RSI ==="
 input double           InpEmaSpreadMaxPct  = 3.0;           // Compression % (EMA14-EMA100 / close)
@@ -150,6 +171,10 @@ input string           InpFont             = "Consolas";    // Font
 #define SRC_H4   2
 #define SRC_MEGA 3
 #define SRC_FOLLOW 4
+#define SRC_BB5  5
+#define SRC_BB15 6
+#define SRC_BB1H 7
+#define SRC_BB4H 8
 #define R_OPENED 0
 #define R_FINAL  1   // rejected - do not retry this signal
 #define R_RETRY  2   // blocked temporarily (spread, pause...) - retry next second
@@ -185,6 +210,13 @@ struct FibData
    datetime tFrom;
   };
 
+struct BBSig
+  {
+   bool     ok, buy, sell, breakout;
+   double   low, high, close, mid, upper, lower, atr;
+   datetime bar;
+  };
+
 struct LogRow
   {
    int    n;
@@ -209,7 +241,7 @@ bool     g_gsrOn = false;
 bool     g_paused = false;
 bool     g_minimized = false;
 ulong    g_lastProcMs = 0;
-datetime g_lastTrig[5][2];       // [src][0=buy,1=sell] bar time already handled
+datetime g_lastTrig[9][2];       // [src][0=buy,1=sell] bar time already handled
 datetime g_lastOpenTime = 0;
 string   g_lastAction = "-";
 string   g_lastResult = "-";
@@ -217,6 +249,9 @@ int      g_setupSrc = -1, g_setupLegs = 0;
 bool     g_tp1Done = false;
 bool     g_testDone = false;
 datetime g_dbgBar = 0;
+ENUM_TIMEFRAMES g_bbTF[4] = {PERIOD_M5, PERIOD_M15, PERIOD_H1, PERIOD_H4};
+int      g_bbH[4], g_bbAtr[4];
+BBSig    g_bb[4];
 datetime g_backoffUntil = 0;   // after a failed order, wait before trying again
 double   g_riskDist = 0;          // initial SL distance of current setup (1R)
 double   g_tp1Price = 0;
@@ -277,7 +312,12 @@ string Age(const datetime t)
    return StringFormat("%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
   }
 
-int CountPos()
+bool IsBBPos()   // for the currently selected position
+  {
+   return StringFind(PositionGetString(POSITION_COMMENT), InpComment + "-BB") == 0;
+  }
+
+int CountPos(const bool excludeBB = false)
   {
    int c = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -286,7 +326,11 @@ int CountPos()
       if(tk == 0)
          continue;
       if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol)
+        {
+         if(excludeBB && IsBBPos())
+            continue;
          c++;
+        }
      }
    return c;
   }
@@ -314,10 +358,30 @@ bool PosIsLong()
       ulong tk = PositionGetTicket(i);
       if(tk == 0)
          continue;
-      if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol)
+      if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol && !IsBBPos())
          return PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
      }
    return true;
+  }
+
+void CloseNonBB(const string why)   // close the normal setup only, leave Bollinger trades alone
+  {
+   int n = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0)
+         continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol || IsBBPos())
+         continue;
+      if(g_trade.PositionClose(tk))
+         n++;
+     }
+   if(n > 0)
+     {
+      g_lastAction = "CLOSE: " + why;
+      PrintFormat("Tomahawk: closed %d position(s) - %s", n, why);
+     }
   }
 
 void CloseAll(const string why)
@@ -626,6 +690,92 @@ bool FibValid(const bool isLong, const double entry)
 //==================================================================
 //  EVALUATE ALL SIGNALS (state for dashboard)
 //==================================================================
+double BufN(const int h, const int buf, const int shift)
+  {
+   if(h == INVALID_HANDLE)
+      return EMPTY_VALUE;
+   double a[1];
+   if(CopyBuffer(h, buf, shift, 1, a) != 1)
+      return EMPTY_VALUE;
+   return a[0];
+  }
+
+//--- Bollinger signal of timeframe i on the last CLOSED bar (shift 1)
+void CalcBB(const int i)
+  {
+   g_bb[i].ok = false;
+   g_bb[i].buy = false;
+   g_bb[i].sell = false;
+   g_bb[i].breakout = false;
+   ENUM_TIMEFRAMES tf = g_bbTF[i];
+   int N = (int)MathMax(InpBBSqueezeBars, 5);
+   double up[], lw[], mi[];
+   ArraySetAsSeries(up, true);
+   ArraySetAsSeries(lw, true);
+   ArraySetAsSeries(mi, true);
+   if(g_bbH[i] == INVALID_HANDLE ||
+      CopyBuffer(g_bbH[i], 1, 0, N + 3, up) < N + 3 ||
+      CopyBuffer(g_bbH[i], 2, 0, N + 3, lw) < N + 3 ||
+      CopyBuffer(g_bbH[i], 0, 0, N + 3, mi) < N + 3)
+      return;
+   double c1 = iClose(_Symbol, tf, 1), c2 = iClose(_Symbol, tf, 2), o1 = iOpen(_Symbol, tf, 1);
+   double at = BufN(g_bbAtr[i], 0, 1);
+   if(c1 <= 0 || c2 <= 0 || at == EMPTY_VALUE || at <= 0 || mi[1] <= 0)
+      return;
+   g_bb[i].low = iLow(_Symbol, tf, 1);
+   g_bb[i].high = iHigh(_Symbol, tf, 1);
+   g_bb[i].close = c1;
+   g_bb[i].mid = mi[1];
+   g_bb[i].upper = up[1];
+   g_bb[i].lower = lw[1];
+   g_bb[i].atr = at;
+   g_bb[i].bar = iTime(_Symbol, tf, 1);
+   g_bb[i].ok = true;
+
+   bool buy = false, sell = false, bo = false;
+   if(InpBBMode == BB_REVERSAL || InpBBMode == BB_BOTH)
+     {
+      // previous bar closed outside the band, this bar closes back inside
+      buy  = (c2 < lw[2]) && (c1 > lw[1]) && (!InpBBNeedCandle || c1 > o1);
+      sell = (c2 > up[2]) && (c1 < up[1]) && (!InpBBNeedCandle || c1 < o1);
+     }
+   if(!buy && !sell && (InpBBMode == BB_BREAKOUT || InpBBMode == BB_BOTH))
+     {
+      // squeeze: bandwidth before the break was close to its N-bar minimum
+      double bw2 = (mi[2] > 0) ? (up[2] - lw[2]) / mi[2] : 0;
+      double minbw = bw2;
+      for(int k = 2; k <= N + 1; k++)
+         if(mi[k] > 0)
+           {
+            double w = (up[k] - lw[k]) / mi[k];
+            if(w < minbw)
+               minbw = w;
+           }
+      bool sq = (bw2 > 0) && (bw2 <= minbw * InpBBSqueezeTol);
+      if(sq && c1 > up[1] && c2 <= up[2])
+        {
+         buy = true;
+         bo = true;
+        }
+      else
+         if(sq && c1 < lw[1] && c2 >= lw[2])
+           {
+            sell = true;
+            bo = true;
+           }
+     }
+   if(InpBBTrendFilter && !bo)
+     {
+      if(buy && g_ts[0].bearOK)
+         buy = false;
+      if(sell && g_ts[0].bullOK)
+         sell = false;
+     }
+   g_bb[i].buy = buy;
+   g_bb[i].sell = sell;
+   g_bb[i].breakout = bo;
+  }
+
 bool LevelOn()
   {
    return InpLevelMode;   // default: enter only on the FIRST bar of a signal (same as Pine BUY/SELL labels)
@@ -687,6 +837,14 @@ void Evaluate(bool &trig[][2])
    g_folSell = fs0;
    trig[4][0] = fb0 && (LevelOn() || !fb1);
    trig[4][1] = fs0 && (LevelOn() || !fs1);
+
+   // Bollinger Bands signals (M5, M15, H1, H4) - event on the last closed bar
+   for(int k = 0; k < 4; k++)
+     {
+      CalcBB(k);
+      trig[5 + k][0] = g_bb[k].ok && g_bb[k].buy;
+      trig[5 + k][1] = g_bb[k].ok && g_bb[k].sell;
+     }
 
    // ATR
    double a = Buf(g_atrH, 1);
@@ -900,15 +1058,88 @@ int OpenSimple(const bool isLong, const string tag, const int src)
    return FailResult();
   }
 
+//--- Bollinger entry: SL beyond the signal candle, TP = middle/opposite band (reversal) or RR (breakout)
+int OpenBB(const bool isLong, const int src, const string tag)
+  {
+   string side = isLong ? "BUY" : "SELL";
+   int idx = src - SRC_BB5;
+   if(idx < 0 || idx > 3 || !g_bb[idx].ok)
+      return R_FINAL;
+   BBSig b = g_bb[idx];
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double entry = isLong ? ask : bid;
+   double minD = MinStopDist();
+   int dg = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+
+   double slp = isLong ? b.low - b.atr * InpBBSlBufAtr : b.high + b.atr * InpBBSlBufAtr;
+   double slD = MathMax(MathAbs(entry - slp), minD);
+   if(slD > b.atr * InpBBMaxSlAtr)
+     {
+      g_lastAction = "skip " + side + " " + tag + ": SL too wide";
+      return R_FINAL;
+     }
+   double tgt = 0;
+   if(!b.breakout)
+     {
+      if(InpBBTarget == BBTP_MIDDLE)
+         tgt = b.mid;
+      else
+         if(InpBBTarget == BBTP_OPPOSITE)
+            tgt = isLong ? b.upper : b.lower;
+     }
+   double tpD = slD * InpBBRR;
+   if(tgt > 0 && ((isLong && tgt > entry) || (!isLong && tgt < entry)))
+      tpD = MathAbs(tgt - entry);
+   tpD = MathMax(tpD, minD);
+   if(tpD / slD < InpBBMinRR)
+     {
+      g_lastAction = StringFormat("skip %s %s: RR %.2f too low", side, tag, tpD / slD);
+      return R_FINAL;
+     }
+   double sl = NormalizeDouble(isLong ? entry - slD : entry + slD, dg);
+   double tp = NormalizeDouble(isLong ? entry + tpD : entry - tpD, dg);
+
+   double minL = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN), maxL = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double vol = (InpLotMode == LOT_RISK) ? CalcTotalLot(slD, InpRiskPct) : InpBBLot;
+   if(st > 0)
+      vol = MathFloor(vol / st + 1e-9) * st;
+   vol = NormalizeDouble(MathMax(minL, MathMin(maxL, vol)), VolDigits());
+   double lpl = LossPerLot(slD);
+   if(InpMaxRiskCapPct > 0 && lpl > 0 && vol * lpl > AccountInfoDouble(ACCOUNT_EQUITY) * InpMaxRiskCapPct / 100.0)
+     {
+      g_lastAction = StringFormat("skip %s %s: risk %.2f too high", side, tag, vol * lpl);
+      return R_FINAL;
+     }
+   double mg = 0;
+   if(OrderCalcMargin(isLong ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, vol, entry, mg) && mg > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      g_lastAction = "skip " + side + " " + tag + ": no margin";
+      return R_FINAL;
+     }
+   string cm = StringFormat("%s-%s", InpComment, tag);
+   bool ok = isLong ? g_trade.Buy(vol, _Symbol, 0, sl, tp, cm) : g_trade.Sell(vol, _Symbol, 0, sl, tp, cm);
+   if(ok)
+     {
+      g_lastAction = StringFormat("%s %s %.2f lot OK RR 1:%.1f %s", side, tag, vol, tpD / slD, b.breakout ? "BRK" : "REV");
+      Print("Tomahawk BB: ", g_lastAction, " entry=", DoubleToString(entry, dg), " SL=", DoubleToString(sl, dg), " TP=", DoubleToString(tp, dg));
+      return R_OPENED;
+     }
+   g_lastAction = StringFormat("order failed %s %s (%d)", side, tag, g_trade.ResultRetcode());
+   Print("Tomahawk BB: order failed retcode=", g_trade.ResultRetcode(), " ", g_trade.ResultRetcodeDescription());
+   return FailResult();
+  }
+
 int OpenSetup(const bool isLong, const int src)
   {
-   string tag = (src == SRC_M15) ? "M15" : (src == SRC_H1) ? "H1" : (src == SRC_H4) ? "H4" : (src == SRC_FOLLOW) ? "FOL" : "MEGA";
+   string tag = (src == SRC_M15) ? "M15" : (src == SRC_H1) ? "H1" : (src == SRC_H4) ? "H4" : (src == SRC_FOLLOW) ? "FOL" : (src == SRC_BB5) ? "BB5" : (src == SRC_BB15) ? "BB15" : (src == SRC_BB1H) ? "BB1H" : (src == SRC_BB4H) ? "BB4H" : "MEGA";
    string side = isLong ? "BUY" : "SELL";
    bool mega = (src == SRC_MEGA);
+   bool bb = (src >= SRC_BB5 && src <= SRC_BB4H);
 
    if(g_paused)
       return R_RETRY;
-   if(InpSimpleMode ? (CountPosTag(tag) > 0 || CountPos() >= InpMaxOpenTotal) : (CountPos() > 0))
+   if((InpSimpleMode || bb) ? (CountPosTag(tag) > 0 || CountPos() >= InpMaxOpenTotal) : (CountPos(true) > 0))
      {
       g_lastAction = "skip " + side + " " + tag + ": in trade";
       return R_FINAL;
@@ -931,9 +1162,11 @@ int OpenSetup(const bool isLong, const int src)
       g_lastAction = "AutoTrading OFF";
       return R_RETRY;
      }
+   if(bb)
+      return OpenBB(isLong, src, tag);
    if(InpSimpleMode)
       return OpenSimple(isLong, tag, src);
-   if(InpBlockEntryOnFlip && InpExitOnGsrFlip && !mega && g_ctx.gsrOK &&
+   if(InpBlockEntryOnFlip && InpExitOnGsrFlip && !mega && !bb && g_ctx.gsrOK &&
       ((isLong && g_ctx.gsrUp) || (!isLong && g_ctx.gsrDown)))
      {
       g_lastAction = "skip " + side + " " + tag + ": GSR flip";
@@ -1091,7 +1324,7 @@ double FirstOpenPrice()
       ulong tk = PositionGetTicket(i);
       if(tk == 0)
          continue;
-      if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol)
+      if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol && !IsBBPos())
          return PositionGetDouble(POSITION_PRICE_OPEN);
      }
    return 0;
@@ -1099,7 +1332,7 @@ double FirstOpenPrice()
 
 void ManagePositions()
   {
-   int n = CountPos();
+   int n = CountPos(true);   // normal setup only (Bollinger trades have fixed SL/TP)
    if(n == 0)
      {
       g_tp1Done = false;
@@ -1109,7 +1342,7 @@ void ManagePositions()
 
    if(InpExitOnGsrFlip && !InpSimpleMode && g_ctx.gsrOK && ((isLong && g_ctx.gsrUp) || (!isLong && g_ctx.gsrDown)))
      {
-      CloseAll("GSR flip");
+      CloseNonBB("GSR flip");
       return;
      }
 
@@ -1137,7 +1370,7 @@ void ManagePositions()
    if(g_setupSrc == SRC_MEGA && !g_tp1Done && InpMegaTimeStopMin > 0 &&
       TimeCurrent() - g_lastOpenTime >= (long)InpMegaTimeStopMin * 60)
      {
-      CloseAll("MEGA time stop");
+      CloseNonBB("MEGA time stop");
       return;
      }
 
@@ -1152,7 +1385,7 @@ void ManagePositions()
       ulong tk = PositionGetTicket(i);
       if(tk == 0)
          continue;
-      if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol)
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol || IsBBPos())
          continue;
       bool lg = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
       double op = PositionGetDouble(POSITION_PRICE_OPEN);
@@ -1449,7 +1682,11 @@ void DrawDash()
    Lbl("S_H4v", x3 + 214, y1 + 106, SideTxt(g_now[2]), SideCol(g_now[2]));
    Lbl("S_MG", x3 + 10, y1 + 106 + LH, "MEGA", CLBL);
    Lbl("S_MGv", x3 + 52, y1 + 106 + LH, g_bigBuy ? "BUY" : (g_bigSell ? "SELL" : "-"), g_bigBuy ? CGRN : (g_bigSell ? CRED : CLBL));
-   Lbl("S_MD", x3 + 120, y1 + 106 + LH, InpClosedBar ? "mode: closed bar" : "mode: realtime", CLBL);
+   string bbs = "BB";
+   for(int k = 0; k < 4; k++)
+      bbs += StringFormat(" %s%s", k == 0 ? "5" : (k == 1 ? "15" : (k == 2 ? "1H" : "4H")),
+                          g_bb[k].ok ? (g_bb[k].buy ? "B" : (g_bb[k].sell ? "S" : "-")) : "?");
+   Lbl("S_MD", x3 + 100, y1 + 106 + LH, bbs, CLBL);
    Lbl("S_LA", x3 + 10, y1 + 106 + 2 * LH, "last: " + g_lastAction, CVAL);
 
    // ---------------- row 2 ----------------
@@ -1599,7 +1836,7 @@ void Process()
       return;
    g_lastProcMs = now;
 
-   bool trig[5][2];
+   bool trig[9][2];
    Evaluate(trig);
    ManagePositions();
 
@@ -1624,18 +1861,23 @@ void Process()
          g_testDone = true;
      }
 
-   int srcOn[5];
+   int srcOn[9];
    srcOn[0] = InpTradeM15 ? 1 : 0;
    srcOn[1] = InpTradeH1 ? 1 : 0;
    srcOn[2] = InpTradeH4 ? 1 : 0;
    srcOn[3] = InpTradeMega ? 1 : 0;
    srcOn[4] = InpTradeFollow ? 1 : 0;
+   srcOn[5] = InpBB_M5 ? 1 : 0;
+   srcOn[6] = InpBB_M15 ? 1 : 0;
+   srcOn[7] = InpBB_H1 ? 1 : 0;
+   srcOn[8] = InpBB_H4 ? 1 : 0;
    int s = InpClosedBar ? 1 : 0;
-   for(int i = 0; i < 5; i++)
+   for(int i = 0; i < 9; i++)
      {
       if(!srcOn[i])
          continue;
-      datetime bt = (i < 3 || i == 4) ? iTime(_Symbol, g_h[i == 4 ? 0 : i].tf, s) : iTime(_Symbol, PERIOD_CURRENT, s);
+      datetime bt = (i >= 5) ? iTime(_Symbol, g_bbTF[i - 5], 1)
+                    : ((i < 3 || i == 4) ? iTime(_Symbol, g_h[i == 4 ? 0 : i].tf, s) : iTime(_Symbol, PERIOD_CURRENT, s));
       for(int d = 0; d < 2; d++)
         {
          if(!trig[i][d] || bt == g_lastTrig[i][d])
@@ -1682,9 +1924,15 @@ int OnInit()
    g_fib.ok = false;
    ArrayInitialize(g_sBull, 0);
    ArrayInitialize(g_sBear, 0);
-   for(int i = 0; i < 5; i++)
+   for(int i = 0; i < 9; i++)
       for(int d = 0; d < 2; d++)
          g_lastTrig[i][d] = 0;
+   for(int k = 0; k < 4; k++)
+     {
+      g_bbH[k] = iBands(_Symbol, g_bbTF[k], InpBBPeriod, 0, InpBBDev, PRICE_CLOSE);
+      g_bbAtr[k] = iATR(_Symbol, g_bbTF[k], 14);
+      g_bb[k].ok = false;
+     }
    g_lastProcMs = 0;
    g_lastOpenTime = 0;
    if((ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
@@ -1702,6 +1950,13 @@ void OnDeinit(const int reason)
       ReleaseTF(g_h[i]);
    if(g_atrH != INVALID_HANDLE)
       IndicatorRelease(g_atrH);
+   for(int k = 0; k < 4; k++)
+     {
+      if(g_bbH[k] != INVALID_HANDLE)
+         IndicatorRelease(g_bbH[k]);
+      if(g_bbAtr[k] != INVALID_HANDLE)
+         IndicatorRelease(g_bbAtr[k]);
+     }
    ClearDash();
    ChartRedraw(0);
   }
