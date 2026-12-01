@@ -153,6 +153,8 @@ input bool             InpBEOnTP1          = true;          // Move SL to BE aft
 input int              InpBeOffsetPts      = 20;            // BE offset (points, covers spread)
 input bool             InpUseTrailing      = true;          // Use trailing SL
 input bool             InpTrailOnTP1       = true;          // Start trailing after TP1
+input int              InpLockTriggerPts   = 12000;         // PROFIT LOCK: when profit reaches this many points ... (0 = off)
+input int              InpLockPts          = 10000;         // ... move SL to entry +/- this many points (locks profit). Must be < trigger
 input double           InpTrailAtrMult     = 1.5;           // Trail = ATR x
 input double           InpMaxRiskCapPct    = 15.0;          // Skip trade if SL loss > this % of equity (0=off)
 input double           InpMaxDailyLossPct  = 15.0;           // Stop opening new trades if today's loss >= this % of balance (0=off)
@@ -1433,6 +1435,43 @@ void ManagePositions()
 //==================================================================
 //  STATS (today)
 //==================================================================
+//--- PROFIT LOCK for every order of this EA: profit >= trigger points -> SL = entry +/- lock points
+void ManageProfitLock()
+  {
+   if(InpLockTriggerPts <= 0 || InpLockPts <= 0 || InpLockPts >= InpLockTriggerPts)
+      return;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double minD = MinStopDist();
+   int dg = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0)
+         continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      bool lg = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      double op = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl = PositionGetDouble(POSITION_SL);
+      double tpv = PositionGetDouble(POSITION_TP);
+      double px = lg ? bid : ask;
+      double profPts = (lg ? px - op : op - px) / _Point;
+      if(profPts < InpLockTriggerPts)
+         continue;
+      double lockSL = NormalizeDouble(lg ? op + InpLockPts * _Point : op - InpLockPts * _Point, dg);
+      bool better = (sl == 0) || (lg ? lockSL > sl + _Point : lockSL < sl - _Point);
+      if(!better)
+         continue;
+      if(MathAbs(px - lockSL) < minD || (lg && lockSL >= px) || (!lg && lockSL <= px))
+         continue;
+      if(g_trade.PositionModify(tk, lockSL, tpv))
+        {
+         g_lastAction = StringFormat("LOCK %s SL -> +%d pts", lg ? "BUY" : "SELL", InpLockPts);
+         Print("Tomahawk: profit lock ticket ", tk, " SL=", DoubleToString(lockSL, dg), " (profit ", DoubleToString(profPts, 0), " pts)");
+        }
+     }
+  }
+
 void CalcToday()
   {
    ulong now = GetTickCount64();
@@ -1853,6 +1892,7 @@ void Process()
    bool trig[9][2];
    Evaluate(trig);
    ManagePositions();
+   ManageProfitLock();
 
    if(InpDebugLog)
      {
