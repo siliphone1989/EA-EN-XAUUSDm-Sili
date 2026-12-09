@@ -89,6 +89,26 @@ input int              InpBBTpPtsH         = 20000;         // BBH (H1, H4): TP 
 input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed mode: skip if spread > this % of SL (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
+input group "=== BBMA (Oma Ally) entries ==="
+input bool             InpBMA_M5           = true;          // Trade BBMA signals on M5
+input bool             InpBMA_M15          = true;          // Trade BBMA signals on M15
+input bool             InpBMA_H1           = true;          // Trade BBMA signals on H1
+input bool             InpBMA_H4           = true;          // Trade BBMA signals on H4
+input bool             InpBMA_Reentry      = true;          // Signal: Reentry (trend pullback into MA5/MA10 channel)
+input bool             InpBMA_MHV          = true;          // Signal: MHV (failed retest after a band extreme)
+input bool             InpBMA_Extreme      = true;          // Signal: Extreme (pierces outer band, closes back inside)
+input bool             InpBMA_Momentum     = true;          // Signal: Momentum (close beyond outer band)
+input int              InpBMA_BBPeriod     = 20;            // BBMA: Bollinger period
+input double           InpBMA_BBDev        = 2.0;           // BBMA: Bollinger deviation
+input int              InpBMA_MAFast       = 5;             // BBMA: fast LWMA (high/low)
+input int              InpBMA_MASlow       = 10;            // BBMA: slow LWMA (high/low)
+input int              InpBMA_EMA          = 50;            // BBMA: EMA trend
+input int              InpBMA_ATR          = 14;            // BBMA: ATR period
+input int              InpBMA_MHVLookback  = 5;             // BBMA: MHV lookback bars
+input bool             InpBMAFixedMode     = true;          // true = SL/TP in points like BBM/BBH (InpBBSlPts*/InpBBTpPts*); false = indicator plan (ATR SL, RR)
+input double           InpBMA_SL_ATR       = 1.5;           // Indicator plan: SL = ATR x
+input double           InpBMA_RR           = 2.0;           // Indicator plan: TP = SL x RR
+
 input group "=== EMA / RSI ==="
 input double           InpEmaSpreadMaxPct  = 3.0;           // Compression % (EMA14-EMA100 / close)
 input int              InpRsiLen           = 14;            // RSI length
@@ -183,6 +203,10 @@ input string           InpFont             = "Consolas";    // Font
 #define SRC_BB15 6
 #define SRC_BB1H 7
 #define SRC_BB4H 8
+#define SRC_BMA5  9
+#define SRC_BMA15 10
+#define SRC_BMA1H 11
+#define SRC_BMA4H 12
 #define R_OPENED 0
 #define R_FINAL  1   // rejected - do not retry this signal
 #define R_RETRY  2   // blocked temporarily (spread, pause...) - retry next second
@@ -225,6 +249,13 @@ struct BBSig
    datetime bar;
   };
 
+struct BMASig
+  {
+   bool   ok, buy, sell;
+   int    type;          // 0 none, 1 Reentry, 2 MHV, 3 Extreme, 4 Momentum
+   double atr;
+  };
+
 struct LogRow
   {
    int    n;
@@ -249,7 +280,7 @@ bool     g_gsrOn = false;
 bool     g_paused = false;
 bool     g_minimized = false;
 ulong    g_lastProcMs = 0;
-datetime g_lastTrig[9][2];       // [src][0=buy,1=sell] bar time already handled
+datetime g_lastTrig[13][2];       // [src][0=buy,1=sell] bar time already handled
 datetime g_lastOpenTime = 0;
 string   g_lastAction = "-";
 string   g_lastResult = "-";
@@ -260,6 +291,8 @@ datetime g_dbgBar = 0;
 ENUM_TIMEFRAMES g_bbTF[4] = {PERIOD_M5, PERIOD_M15, PERIOD_H1, PERIOD_H4};
 int      g_bbH[4], g_bbAtr[4];
 BBSig    g_bb[4];
+int      g_bm[4][7];     // BBMA handles per TF: bands, ma5H, ma5L, ma10H, ma10L, ema, atr
+BMASig   g_bma[4];
 datetime g_backoffUntil = 0;   // after a failed order, wait before trying again
 double   g_riskDist = 0;          // initial SL distance of current setup (1R)
 double   g_tp1Price = 0;
@@ -322,7 +355,8 @@ string Age(const datetime t)
 
 bool IsBBPos()   // for the currently selected position
   {
-   return StringFind(PositionGetString(POSITION_COMMENT), InpComment + "-BB") == 0;
+   string cmt = PositionGetString(POSITION_COMMENT);
+   return StringFind(cmt, InpComment + "-BB") == 0 || StringFind(cmt, InpComment + "-BM") == 0;
   }
 
 int CountPos(const bool excludeBB = false)
@@ -784,6 +818,112 @@ void CalcBB(const int i)
    g_bb[i].breakout = bo;
   }
 
+string BmaCode(const int t)
+  {
+   return t == 1 ? "R" : (t == 2 ? "H" : (t == 3 ? "E" : (t == 4 ? "M" : "-")));
+  }
+
+string BmaName(const int t)
+  {
+   return t == 1 ? "REENTRY" : (t == 2 ? "MHV" : (t == 3 ? "EXTREME" : (t == 4 ? "MOMENTUM" : "-")));
+  }
+
+//--- BBMA (Oma Ally) signal of timeframe i on the last CLOSED bar (shift 1) - same rules as the indicator
+void CalcBMA(const int i)
+  {
+   g_bma[i].ok = false;
+   g_bma[i].buy = false;
+   g_bma[i].sell = false;
+   g_bma[i].type = 0;
+   ENUM_TIMEFRAMES tf = g_bbTF[i];
+   int NB = InpBMA_MHVLookback + 4;
+   double bu[], bmid[], bl[], m5h[], m5l[], m10h[], m10l[], em[], at[];
+   ArraySetAsSeries(bu, true);
+   ArraySetAsSeries(bmid, true);
+   ArraySetAsSeries(bl, true);
+   ArraySetAsSeries(m5h, true);
+   ArraySetAsSeries(m5l, true);
+   ArraySetAsSeries(m10h, true);
+   ArraySetAsSeries(m10l, true);
+   ArraySetAsSeries(em, true);
+   ArraySetAsSeries(at, true);
+   for(int x = 0; x < 7; x++)
+      if(g_bm[i][x] == INVALID_HANDLE)
+         return;
+   if(CopyBuffer(g_bm[i][0], 0, 0, NB, bmid) < NB || CopyBuffer(g_bm[i][0], 1, 0, NB, bu) < NB ||
+      CopyBuffer(g_bm[i][0], 2, 0, NB, bl) < NB || CopyBuffer(g_bm[i][1], 0, 0, NB, m5h) < NB ||
+      CopyBuffer(g_bm[i][2], 0, 0, NB, m5l) < NB || CopyBuffer(g_bm[i][3], 0, 0, NB, m10h) < NB ||
+      CopyBuffer(g_bm[i][4], 0, 0, NB, m10l) < NB || CopyBuffer(g_bm[i][5], 0, 0, NB, em) < NB ||
+      CopyBuffer(g_bm[i][6], 0, 0, NB, at) < NB)
+      return;
+   double o = iOpen(_Symbol, tf, 1), h = iHigh(_Symbol, tf, 1), l = iLow(_Symbol, tf, 1), c = iClose(_Symbol, tf, 1);
+   if(c <= 0 || at[1] <= 0)
+      return;
+   g_bma[i].atr = at[1];
+   g_bma[i].ok = true;
+
+   double pad = MathMax(at[1] * 0.12, _Point * 5);
+   bool bullTrend = (c > em[1] && em[1] > em[2]);
+   bool bearTrend = (c < em[1] && em[1] < em[2]);
+
+   // 1) Extreme
+   bool extremeBuy  = ((l <= bl[1] || m5l[1] < bl[1]) && c > bl[1] && c > o);
+   bool extremeSell = ((h >= bu[1] || m5h[1] > bu[1]) && c < bu[1] && c < o);
+
+   // 2) MHV
+   bool recentLow = false, recentHigh = false;
+   for(int k = 1; k <= InpBMA_MHVLookback; k++)
+     {
+      int j = 1 + k;
+      if(iLow(_Symbol, tf, j) <= bl[j] || m5l[j] < bl[j])
+         recentLow = true;
+      if(iHigh(_Symbol, tf, j) >= bu[j] || m5h[j] > bu[j])
+         recentHigh = true;
+     }
+   bool mhvBuy  = recentLow && c > o && c > bl[1] && c > m5l[1] && c < bmid[1];
+   bool mhvSell = recentHigh && c < o && c < bu[1] && c < m5h[1] && c > bmid[1];
+
+   // 3) Reentry
+   double zTop = MathMax(m5h[1], m10h[1]);
+   double zBot = MathMin(m5l[1], m10l[1]);
+   bool reBuy  = bullTrend && l <= zTop && l >= zBot - pad && c > zTop && c > o;
+   bool reSell = bearTrend && h >= zBot && h <= zTop + pad && c < zBot && c < o;
+
+   // 4) Momentum
+   bool momBuy  = c > bu[1] && c > o && c > m5h[1] && em[1] >= em[2];
+   bool momSell = c < bl[1] && c < o && c < m5l[1] && em[1] <= em[2];
+
+   // priority as in the indicator alerts: Reentry, MHV, Extreme, Momentum
+   int t = 0;
+   bool buy = false, sell = false;
+   if(InpBMA_Reentry && reBuy)
+     { t = 1; buy = true; }
+   else
+      if(InpBMA_Reentry && reSell)
+        { t = 1; sell = true; }
+      else
+         if(InpBMA_MHV && mhvBuy)
+           { t = 2; buy = true; }
+         else
+            if(InpBMA_MHV && mhvSell)
+              { t = 2; sell = true; }
+            else
+               if(InpBMA_Extreme && extremeBuy)
+                 { t = 3; buy = true; }
+               else
+                  if(InpBMA_Extreme && extremeSell)
+                    { t = 3; sell = true; }
+                  else
+                     if(InpBMA_Momentum && momBuy)
+                       { t = 4; buy = true; }
+                     else
+                        if(InpBMA_Momentum && momSell)
+                          { t = 4; sell = true; }
+   g_bma[i].type = t;
+   g_bma[i].buy = buy;
+   g_bma[i].sell = sell;
+  }
+
 bool LevelOn()
   {
    return InpLevelMode;   // default: enter only on the FIRST bar of a signal (same as Pine BUY/SELL labels)
@@ -852,6 +992,14 @@ void Evaluate(bool &trig[][2])
       CalcBB(k);
       trig[5 + k][0] = g_bb[k].ok && g_bb[k].buy;
       trig[5 + k][1] = g_bb[k].ok && g_bb[k].sell;
+     }
+
+   // BBMA (Oma Ally) signals on M5, M15, H1, H4 - event on the last closed bar
+   for(int k = 0; k < 4; k++)
+     {
+      CalcBMA(k);
+      trig[9 + k][0] = g_bma[k].ok && g_bma[k].buy;
+      trig[9 + k][1] = g_bma[k].ok && g_bma[k].sell;
      }
 
    // ATR
@@ -1150,16 +1298,90 @@ int OpenBB(const bool isLong, const int src, const string tag)
    return FailResult();
   }
 
+//--- generic single order with fixed SL/TP distances (price units)
+int SendFixedOrder(const bool isLong, const string tag, const double slIn, const double tpIn, const string kind)
+  {
+   string side = isLong ? "BUY" : "SELL";
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double entry = isLong ? ask : bid;
+   double minD = MinStopDist();
+   int dg = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double slD = MathMax(slIn, minD), tpD = MathMax(tpIn, minD);
+   if((ask - bid) > slD * InpBBMaxSpreadPctR / 100.0)
+     {
+      g_lastAction = StringFormat("skip %s %s: spread %.0f%% of SL", side, tag, (ask - bid) / slD * 100.0);
+      return R_FINAL;
+     }
+   if(tpD / slD < InpBBMinRR)
+     {
+      g_lastAction = StringFormat("skip %s %s: RR %.2f too low", side, tag, tpD / slD);
+      return R_FINAL;
+     }
+   double sl = NormalizeDouble(isLong ? entry - slD : entry + slD, dg);
+   double tp = NormalizeDouble(isLong ? entry + tpD : entry - tpD, dg);
+   double minL = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN), maxL = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double vol = (InpLotMode == LOT_RISK) ? CalcTotalLot(slD, InpRiskPct) : InpBBLot;
+   if(st > 0)
+      vol = MathFloor(vol / st + 1e-9) * st;
+   vol = NormalizeDouble(MathMax(minL, MathMin(maxL, vol)), VolDigits());
+   double lpl = LossPerLot(slD);
+   if(InpMaxRiskCapPct > 0 && lpl > 0 && vol * lpl > AccountInfoDouble(ACCOUNT_EQUITY) * InpMaxRiskCapPct / 100.0)
+     {
+      g_lastAction = StringFormat("skip %s %s: risk %.2f too high", side, tag, vol * lpl);
+      return R_FINAL;
+     }
+   double mg = 0;
+   if(OrderCalcMargin(isLong ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, vol, entry, mg) && mg > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      g_lastAction = "skip " + side + " " + tag + ": no margin";
+      return R_FINAL;
+     }
+   string cm = StringFormat("%s-%s", InpComment, tag);
+   bool ok = isLong ? g_trade.Buy(vol, _Symbol, 0, sl, tp, cm) : g_trade.Sell(vol, _Symbol, 0, sl, tp, cm);
+   if(ok)
+     {
+      g_lastAction = StringFormat("%s %s %.2f lot OK RR 1:%.1f %s", side, tag, vol, tpD / slD, kind);
+      Print("Tomahawk: ", g_lastAction, " entry=", DoubleToString(entry, dg), " SL=", DoubleToString(sl, dg), " TP=", DoubleToString(tp, dg));
+      return R_OPENED;
+     }
+   g_lastAction = StringFormat("order failed %s %s (%d)", side, tag, g_trade.ResultRetcode());
+   Print("Tomahawk: order failed retcode=", g_trade.ResultRetcode(), " ", g_trade.ResultRetcodeDescription());
+   return FailResult();
+  }
+
+//--- BBMA entry: SL/TP in points (M5/M15 and H1/H4 groups) or the indicator's ATR plan
+int OpenBMA(const bool isLong, const int src, const string tag)
+  {
+   int idx = src - SRC_BMA5;
+   if(idx < 0 || idx > 3 || !g_bma[idx].ok)
+      return R_FINAL;
+   bool hiTF = (idx >= 2);
+   double slD, tpD;
+   if(InpBMAFixedMode)
+     {
+      slD = (hiTF ? InpBBSlPtsH : InpBBSlPtsM) * _Point;
+      tpD = (hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point;
+     }
+   else
+     {
+      slD = g_bma[idx].atr * InpBMA_SL_ATR;
+      tpD = slD * InpBMA_RR;
+     }
+   return SendFixedOrder(isLong, tag, slD, tpD, BmaName(g_bma[idx].type));
+  }
+
 int OpenSetup(const bool isLong, const int src)
   {
-   string tag = (src == SRC_M15) ? "M15" : (src == SRC_H1) ? "H1" : (src == SRC_H4) ? "H4" : (src == SRC_FOLLOW) ? "FOL" : (src == SRC_BB5) ? "BB5" : (src == SRC_BB15) ? "BB15" : (src == SRC_BB1H) ? "BB1H" : (src == SRC_BB4H) ? "BB4H" : "MEGA";
+   string tag = (src == SRC_M15) ? "M15" : (src == SRC_H1) ? "H1" : (src == SRC_H4) ? "H4" : (src == SRC_FOLLOW) ? "FOL" : (src == SRC_BB5) ? "BB5" : (src == SRC_BB15) ? "BB15" : (src == SRC_BB1H) ? "BB1H" : (src == SRC_BB4H) ? "BB4H" : (src == SRC_BMA5) ? "BMA5" : (src == SRC_BMA15) ? "BMA15" : (src == SRC_BMA1H) ? "BMA1H" : (src == SRC_BMA4H) ? "BMA4H" : "MEGA";
    string side = isLong ? "BUY" : "SELL";
    bool mega = (src == SRC_MEGA);
    bool bb = (src >= SRC_BB5 && src <= SRC_BB4H);
+   bool bma = (src >= SRC_BMA5 && src <= SRC_BMA4H);
 
    if(g_paused)
       return R_RETRY;
-   if((InpSimpleMode || bb) ? (CountPosTag(tag) > 0 || CountPos() >= InpMaxOpenTotal) : (CountPos(true) > 0))
+   if((InpSimpleMode || bb || bma) ? (CountPosTag(tag) > 0 || CountPos() >= InpMaxOpenTotal) : (CountPos(true) > 0))
      {
       g_lastAction = "skip " + side + " " + tag + ": in trade";
       return R_FINAL;
@@ -1182,11 +1404,13 @@ int OpenSetup(const bool isLong, const int src)
       g_lastAction = "AutoTrading OFF";
       return R_RETRY;
      }
+   if(bma)
+      return OpenBMA(isLong, src, tag);
    if(bb)
       return OpenBB(isLong, src, tag);
    if(InpSimpleMode)
       return OpenSimple(isLong, tag, src);
-   if(InpBlockEntryOnFlip && InpExitOnGsrFlip && !mega && !bb && g_ctx.gsrOK &&
+   if(InpBlockEntryOnFlip && InpExitOnGsrFlip && !mega && !bb && !bma && g_ctx.gsrOK &&
       ((isLong && g_ctx.gsrUp) || (!isLong && g_ctx.gsrDown)))
      {
       g_lastAction = "skip " + side + " " + tag + ": GSR flip";
@@ -1686,7 +1910,7 @@ void DrawDash()
       return;
 
    // ---------------- row 1 ----------------
-   int y1 = Y + 44, ch = 176;
+   int y1 = Y + 44, ch = 196;
    int x1 = X + pad, x2 = X + 2 * pad + cw, x3 = X + 3 * pad + 2 * cw;
 
    // ACCOUNT
@@ -1744,6 +1968,11 @@ void DrawDash()
       bbs += StringFormat(" %s%s", k == 0 ? "5" : (k == 1 ? "15" : (k == 2 ? "1H" : "4H")),
                           g_bb[k].ok ? (g_bb[k].buy ? "B" : (g_bb[k].sell ? "S" : "-")) : "?");
    Lbl("S_MD", x3 + 100, y1 + 106 + LH, bbs, CLBL);
+   string bms = "BMA";
+   for(int k = 0; k < 4; k++)
+      bms += StringFormat(" %s%s", k == 0 ? "5" : (k == 1 ? "15" : (k == 2 ? "1H" : "4H")),
+                          g_bma[k].ok ? (g_bma[k].type == 0 ? "-" : BmaCode(g_bma[k].type) + (g_bma[k].buy ? "B" : "S")) : "?");
+   Lbl("S_BM", x3 + 10, y1 + 106 + 3 * LH, bms, CLBL);
    Lbl("S_LA", x3 + 10, y1 + 106 + 2 * LH, "last: " + g_lastAction, CVAL);
 
    // ---------------- row 2 ----------------
@@ -1893,7 +2122,7 @@ void Process()
       return;
    g_lastProcMs = now;
 
-   bool trig[9][2];
+   bool trig[13][2];
    Evaluate(trig);
    ManagePositions();
    ManageProfitLock();
@@ -1919,7 +2148,7 @@ void Process()
          g_testDone = true;
      }
 
-   int srcOn[9];
+   int srcOn[13];
    srcOn[0] = InpTradeM15 ? 1 : 0;
    srcOn[1] = InpTradeH1 ? 1 : 0;
    srcOn[2] = InpTradeH4 ? 1 : 0;
@@ -1929,12 +2158,17 @@ void Process()
    srcOn[6] = InpBB_M15 ? 1 : 0;
    srcOn[7] = InpBB_H1 ? 1 : 0;
    srcOn[8] = InpBB_H4 ? 1 : 0;
+   srcOn[9] = InpBMA_M5 ? 1 : 0;
+   srcOn[10] = InpBMA_M15 ? 1 : 0;
+   srcOn[11] = InpBMA_H1 ? 1 : 0;
+   srcOn[12] = InpBMA_H4 ? 1 : 0;
    int s = InpClosedBar ? 1 : 0;
-   for(int i = 0; i < 9; i++)
+   for(int i = 0; i < 13; i++)
      {
       if(!srcOn[i])
          continue;
-      datetime bt = (i >= 5) ? iTime(_Symbol, g_bbTF[i - 5], 1)
+      datetime bt = (i >= 9) ? iTime(_Symbol, g_bbTF[i - 9], 1)
+                    : (i >= 5) ? iTime(_Symbol, g_bbTF[i - 5], 1)
                     : ((i < 3 || i == 4) ? iTime(_Symbol, g_h[i == 4 ? 0 : i].tf, s) : iTime(_Symbol, PERIOD_CURRENT, s));
       for(int d = 0; d < 2; d++)
         {
@@ -1982,9 +2216,21 @@ int OnInit()
    g_fib.ok = false;
    ArrayInitialize(g_sBull, 0);
    ArrayInitialize(g_sBear, 0);
-   for(int i = 0; i < 9; i++)
+   for(int i = 0; i < 13; i++)
       for(int d = 0; d < 2; d++)
          g_lastTrig[i][d] = 0;
+   for(int k = 0; k < 4; k++)
+     {
+      ENUM_TIMEFRAMES f = g_bbTF[k];
+      g_bm[k][0] = iBands(_Symbol, f, InpBMA_BBPeriod, 0, InpBMA_BBDev, PRICE_CLOSE);
+      g_bm[k][1] = iMA(_Symbol, f, InpBMA_MAFast, 0, MODE_LWMA, PRICE_HIGH);
+      g_bm[k][2] = iMA(_Symbol, f, InpBMA_MAFast, 0, MODE_LWMA, PRICE_LOW);
+      g_bm[k][3] = iMA(_Symbol, f, InpBMA_MASlow, 0, MODE_LWMA, PRICE_HIGH);
+      g_bm[k][4] = iMA(_Symbol, f, InpBMA_MASlow, 0, MODE_LWMA, PRICE_LOW);
+      g_bm[k][5] = iMA(_Symbol, f, InpBMA_EMA, 0, MODE_EMA, PRICE_CLOSE);
+      g_bm[k][6] = iATR(_Symbol, f, InpBMA_ATR);
+      g_bma[k].ok = false;
+     }
    for(int k = 0; k < 4; k++)
      {
       g_bbH[k] = iBands(_Symbol, g_bbTF[k], InpBBPeriod, 0, InpBBDev, PRICE_CLOSE);
@@ -2008,6 +2254,10 @@ void OnDeinit(const int reason)
       ReleaseTF(g_h[i]);
    if(g_atrH != INVALID_HANDLE)
       IndicatorRelease(g_atrH);
+   for(int k = 0; k < 4; k++)
+      for(int x = 0; x < 7; x++)
+         if(g_bm[k][x] != INVALID_HANDLE && g_bm[k][x] != 0)
+            IndicatorRelease(g_bm[k][x]);
    for(int k = 0; k < 4; k++)
      {
       if(g_bbH[k] != INVALID_HANDLE)
