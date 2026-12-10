@@ -83,10 +83,10 @@ input double           InpBBSlBufAtr       = 0.25;          // SL buffer beyond 
 input double           InpBBMaxSlAtr       = 3.0;           // Skip if SL wider than this (ATR x)
 input double           InpBBMinRR          = 0.9;
 input bool             InpBBFixedMode      = true;          // true = SL/TP in POINTS per timeframe group below; false = structure SL + band/RR targets
-input int              InpBBSlPtsM         = 2500;         // BBM (M5, M15): SL in points (10000 pts = $10 on XAUUSDm)
-input int              InpBBTpPtsM         = 7500;         // BBM (M5, M15): TP in points
-input int              InpBBSlPtsH         = 2500;         // BBH (H1, H4): SL in points
-input int              InpBBTpPtsH         = 7500;         // BBH (H1, H4): TP in points
+input int              InpBBSlPtsM         = 25000;         // BB/BBMA M15: SL in points (25000 pts = $25.00 on XAUUSDm = $25 loss per 0.01 lot)
+input int              InpBBTpPtsM         = 75000;         // BB/BBMA M15: TP in points (used when InpBBTpAsRR=false)
+input int              InpBBSlPtsH         = 25000;         // BB/BBMA H1/H4: SL in points (25000 pts = $25.00)
+input int              InpBBTpPtsH         = 75000;         // BB/BBMA H1/H4: TP in points (used when InpBBTpAsRR=false)
 input bool             InpBBTpAsRR         = true;          // true = TP = SL x InpBBFixedRR for BB and BBMA (ignores the TP points above)
 input double           InpBBFixedRR        = 3.0;           // RR for BB / BBMA fixed mode (3.0 = 1:3)
 input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed mode: skip if spread > this % of SL (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
