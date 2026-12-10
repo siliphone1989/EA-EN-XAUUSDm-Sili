@@ -90,6 +90,11 @@ input int              InpBBTpPtsH         = 75000;         // BB/BBMA H1/H4: TP
 input bool             InpBBTpAsRR         = true;          // true = TP = SL x InpBBFixedRR for BB and BBMA (ignores the TP points above)
 input double           InpBBFixedRR        = 3.0;           // RR for BB / BBMA fixed mode (3.0 = 1:3)
 input double           InpBBRR_M15         = 1.0;           // BB / BBMA on M15 ONLY: TP = SL x this (1.0 = 1:1). H1/H4 use InpBBFixedRR
+input bool             InpBBMultiTP        = true;          // BB/BBMA: split into up to 3 orders with TP1/TP2/TP3 below (overrides the 1:3 / 1:1 RR)
+input int              InpBBTp1Pts         = 10000;         // TP1 in points ($10 on XAUUSDm)
+input int              InpBBTp2Pts         = 20000;         // TP2 in points ($20)
+input int              InpBBTp3Pts         = 30000;         // TP3 in points ($30)
+input int              InpBBSingleTp       = 3;             // If the lot allows only 1 order: which TP to use (1, 2 or 3)
 input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed mode: skip if spread > this % of SL (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
@@ -1226,6 +1231,8 @@ int OpenSimple(const bool isLong, const string tag, const int src)
    return FailResult();
   }
 
+int SendMultiTP(const bool isLong, const string tag, const double slIn, const string kind);
+
 //--- Bollinger entry: SL beyond the signal candle, TP = middle/opposite band (reversal) or RR (breakout)
 int OpenBB(const bool isLong, const int src, const string tag)
   {
@@ -1258,6 +1265,8 @@ int OpenBB(const bool isLong, const int src, const string tag)
          g_lastAction = "skip " + side + " " + tag + ": SL too wide";
          return R_FINAL;
         }
+   if(InpBBMultiTP)
+      return SendMultiTP(isLong, tag, slD, b.breakout ? "BRK" : "REV");
    double tgt = 0;
    if(!b.breakout && !fixedR)
      {
@@ -1362,6 +1371,101 @@ int SendFixedOrder(const bool isLong, const string tag, const double slIn, const
    return FailResult();
   }
 
+//--- BB/BBMA: same SL for every leg, TP1/TP2/TP3 in points; legs = floor(lot / min lot), max 3
+int SendMultiTP(const bool isLong, const string tag, const double slIn, const string kind)
+  {
+   string side = isLong ? "BUY" : "SELL";
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double entry = isLong ? ask : bid;
+   double minD = MinStopDist();
+   int dg = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double slD = MathMax(slIn, minD);
+   if((ask - bid) > slD * InpBBMaxSpreadPctR / 100.0)
+     {
+      g_lastAction = StringFormat("skip %s %s: spread %.0f%% of SL", side, tag, (ask - bid) / slD * 100.0);
+      return R_FINAL;
+     }
+   double sl = NormalizeDouble(isLong ? entry - slD : entry + slD, dg);
+
+   double minL = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN), maxL = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   int vd = VolDigits();
+   double vol = (InpLotMode == LOT_RISK) ? CalcTotalLot(slD, InpRiskPct) : InpBBLot;
+   if(st > 0)
+      vol = MathFloor(vol / st + 1e-9) * st;
+   vol = NormalizeDouble(MathMax(minL, MathMin(maxL * 3, vol)), vd);
+
+   int n = (int)MathFloor(vol / minL + 1e-9);
+   if(n > 3)
+      n = 3;
+   if(n < 1)
+      n = 1;
+   double tpPts[3];
+   tpPts[0] = InpBBTp1Pts;
+   tpPts[1] = InpBBTp2Pts;
+   tpPts[2] = InpBBTp3Pts;
+   int use[3] = {0, 0, 0};          // which TP each leg uses (0-based)
+   if(n == 3)
+     {
+      use[0] = 0; use[1] = 1; use[2] = 2;
+     }
+   else
+      if(n == 2)
+        {
+         use[0] = 0; use[1] = 2;
+        }
+      else
+        {
+         use[0] = (int)MathMax(1, MathMin(3, InpBBSingleTp)) - 1;
+        }
+   double legVol[3] = {0, 0, 0};
+   double base = (st > 0) ? MathFloor(vol / n / st + 1e-9) * st : vol / n;
+   base = MathMax(base, minL);
+   double used = 0;
+   for(int i = 0; i < n; i++)
+     {
+      legVol[i] = (i < n - 1) ? base : NormalizeDouble(vol - base * (n - 1), vd);
+      legVol[i] = NormalizeDouble(MathMax(legVol[i], minL), vd);
+      used += legVol[i];
+     }
+
+   double lpl = LossPerLot(slD);
+   if(InpMaxRiskCapPct > 0 && lpl > 0 && used * lpl > AccountInfoDouble(ACCOUNT_EQUITY) * InpMaxRiskCapPct / 100.0)
+     {
+      g_lastAction = StringFormat("skip %s %s: risk %.2f too high", side, tag, used * lpl);
+      return R_FINAL;
+     }
+   double mg = 0;
+   if(OrderCalcMargin(isLong ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, used, entry, mg) && mg > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      g_lastAction = "skip " + side + " " + tag + ": no margin";
+      return R_FINAL;
+     }
+
+   int opened = 0;
+   for(int i = 0; i < n; i++)
+     {
+      double tpD = MathMax(tpPts[use[i]] * _Point, minD);
+      double tp = NormalizeDouble(isLong ? entry + tpD : entry - tpD, dg);
+      string cm = StringFormat("%s-%s-TP%d", InpComment, tag, use[i] + 1);
+      bool ok = isLong ? g_trade.Buy(legVol[i], _Symbol, 0, sl, tp, cm) : g_trade.Sell(legVol[i], _Symbol, 0, sl, tp, cm);
+      if(ok)
+         opened++;
+      else
+         Print("Tomahawk: order failed (", tag, " leg ", i + 1, ") retcode=", g_trade.ResultRetcode(), " ", g_trade.ResultRetcodeDescription());
+     }
+   if(opened > 0)
+     {
+      g_lastAction = StringFormat("%s %s x%d legs TP %s %s", side, tag, opened,
+                                  n == 3 ? "1/2/3" : (n == 2 ? "1/3" : IntegerToString(use[0] + 1)), kind);
+      Print("Tomahawk: ", g_lastAction, " entry=", DoubleToString(entry, dg), " SL=", DoubleToString(sl, dg),
+            " lots=", DoubleToString(used, vd), " risk=", DoubleToString(used * lpl, 2));
+      return R_OPENED;
+     }
+   g_lastAction = StringFormat("order failed %s %s (%d)", side, tag, g_trade.ResultRetcode());
+   return FailResult();
+  }
+
 //--- BBMA entry: SL/TP in points (M5/M15 and H1/H4 groups) or the indicator's ATR plan
 int OpenBMA(const bool isLong, const int src, const string tag)
   {
@@ -1380,6 +1484,8 @@ int OpenBMA(const bool isLong, const int src, const string tag)
       slD = g_bma[idx].atr * InpBMA_SL_ATR;
       tpD = slD * InpBMA_RR;
      }
+   if(InpBBMultiTP)
+      return SendMultiTP(isLong, tag, slD, BmaName(g_bma[idx].type));
    return SendFixedOrder(isLong, tag, slD, tpD, BmaName(g_bma[idx].type));
   }
 
