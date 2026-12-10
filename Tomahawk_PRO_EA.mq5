@@ -60,9 +60,10 @@ input group "=== Which signals open orders ==="
 input bool             InpTradeM15         = true;          // Trade BUY/SELL (M15)
 input bool             InpTradeH1          = true;          // Trade ACTION BUY/SELL (H1)
 input bool             InpTradeH4          = true;          // Trade ACTION BUY/SELL (H4)
-input bool             InpTradeFollow      = true;          // Trade F-BUY / F-SELL (follow trend, M15)
+input bool             InpTradeFollow      = false;         // Trade F-BUY / F-SELL (not in the newest Pine script)
 input bool             InpTradeMega        = true;          // Trade MEGA BUY/SELL (Big Volume, safe-exit mode)
-input bool             InpRequireFib       = false;         // Require valid H4 Fib TP (false = fallback RR TP like latest Pine)
+input bool             InpRequireFib       = true;          // Full mode: require valid H4 Fib TP (newest Pine requires it)
+input bool             InpFibGateM15       = true;          // M15 BUY/SELL only when H4 Fib TP is valid (= TradingView alert "BUY/SELL NOW (M15)")
 
 input group "=== Bollinger Bands entries (BB) ==="
 input bool             InpBB_M5            = true;          // Trade BB signals on M5
@@ -124,8 +125,8 @@ input double           InpFollowSellHigh   = 75.0;          // Follow SELL RSI h
 input group "=== GSR (Gold/Silver ratio) ==="
 input bool             InpUseGSR           = true;          // Use GSR filter
 input string           InpSilverSymbol     = "XAGUSDm";     // Silver symbol (same suffix as gold)
-input bool             InpGsrPineMode      = true;          // true = same as TradingView Pine: compare with value N CHART bars ago
-input ENUM_TIMEFRAMES  InpGsrChartTF       = PERIOD_H1;     // Chart timeframe you watch in TradingView (Pine mode)
+input bool             InpGsrPineMode      = false;         // false = NEWEST Pine: lookback counted in D1 bars (10 days). true = OLD Pine: N bars of the chart TF
+input ENUM_TIMEFRAMES  InpGsrChartTF       = PERIOD_H1;     // Only for InpGsrPineMode=true: chart TF you watch in TradingView
 input int              InpDayCloseHour     = 22;            // Daily bar close hour (broker server time). TradingView/OANDA = 17:00 New York = 22:00 GMT (21:00 in summer)
 input int              InpGsrLookback      = 10;            // GSR %change lookback (Pine mode: chart bars; else D1 bars)
 input double           InpGsrUpPct         = 0.6;           // GSR UP >= %  => SELL bias
@@ -287,6 +288,7 @@ string   g_lastResult = "-";
 int      g_setupSrc = -1, g_setupLegs = 0;
 bool     g_tp1Done = false;
 bool     g_testDone = false;
+bool     g_inTest = false;
 datetime g_dbgBar = 0;
 ENUM_TIMEFRAMES g_bbTF[4] = {PERIOD_M5, PERIOD_M15, PERIOD_H1, PERIOD_H4};
 int      g_bbH[4], g_bbAtr[4];
@@ -1404,6 +1406,12 @@ int OpenSetup(const bool isLong, const int src)
       g_lastAction = "AutoTrading OFF";
       return R_RETRY;
      }
+   if(src == SRC_M15 && InpFibGateM15 && !g_inTest &&
+      !FibValid(isLong, isLong ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID)))
+     {
+      g_lastAction = "skip " + side + " M15: Fib TP invalid (like TV)";
+      return R_FINAL;
+     }
    if(bma)
       return OpenBMA(isLong, src, tag);
    if(bb)
@@ -2143,7 +2151,9 @@ void Process()
    // one-shot test order (independent of signals)
    if(InpTestOrderNow && !g_testDone && !g_paused)
      {
+      g_inTest = true;
       int tr = OpenSetup(InpTestBuy, SRC_M15);
+      g_inTest = false;
       if(tr != R_RETRY)
          g_testDone = true;
      }
