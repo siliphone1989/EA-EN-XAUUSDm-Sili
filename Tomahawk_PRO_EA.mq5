@@ -83,10 +83,12 @@ input double           InpBBSlBufAtr       = 0.25;          // SL buffer beyond 
 input double           InpBBMaxSlAtr       = 3.0;           // Skip if SL wider than this (ATR x)
 input double           InpBBMinRR          = 0.9;
 input bool             InpBBFixedMode      = true;          // true = SL/TP in POINTS per timeframe group below; false = structure SL + band/RR targets
-input int              InpBBSlPtsM         = 10000;         // BBM (M5, M15): SL in points (10000 pts = $10 on XAUUSDm)
-input int              InpBBTpPtsM         = 10000;         // BBM (M5, M15): TP in points
-input int              InpBBSlPtsH         = 10000;         // BBH (H1, H4): SL in points
-input int              InpBBTpPtsH         = 20000;         // BBH (H1, H4): TP in points
+input int              InpBBSlPtsM         = 2500;         // BBM (M5, M15): SL in points (10000 pts = $10 on XAUUSDm)
+input int              InpBBTpPtsM         = 7500;         // BBM (M5, M15): TP in points
+input int              InpBBSlPtsH         = 2500;         // BBH (H1, H4): SL in points
+input int              InpBBTpPtsH         = 7500;         // BBH (H1, H4): TP in points
+input bool             InpBBTpAsRR         = true;          // true = TP = SL x InpBBFixedRR for BB and BBMA (ignores the TP points above)
+input double           InpBBFixedRR        = 3.0;           // RR for BB / BBMA fixed mode (3.0 = 1:3)
 input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed mode: skip if spread > this % of SL (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
@@ -1257,7 +1259,7 @@ int OpenBB(const bool isLong, const int src, const string tag)
          if(InpBBTarget == BBTP_OPPOSITE)
             tgt = isLong ? b.upper : b.lower;
      }
-   double tpD = fixedR ? MathMax((hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point, minD) : slD * InpBBRR;
+   double tpD = fixedR ? (InpBBTpAsRR ? slD * InpBBFixedRR : MathMax((hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point, minD)) : slD * InpBBRR;
    if(!fixedR && tgt > 0 && ((isLong && tgt > entry) || (!isLong && tgt < entry)))
       tpD = MathAbs(tgt - entry);
    tpD = MathMax(tpD, minD);
@@ -1363,7 +1365,7 @@ int OpenBMA(const bool isLong, const int src, const string tag)
    if(InpBMAFixedMode)
      {
       slD = (hiTF ? InpBBSlPtsH : InpBBSlPtsM) * _Point;
-      tpD = (hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point;
+      tpD = InpBBTpAsRR ? slD * InpBBFixedRR : (hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point;
      }
    else
      {
