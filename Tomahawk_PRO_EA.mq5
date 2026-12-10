@@ -89,6 +89,7 @@ input int              InpBBSlPtsH         = 25000;         // BB/BBMA H1/H4: SL
 input int              InpBBTpPtsH         = 75000;         // BB/BBMA H1/H4: TP in points (used when InpBBTpAsRR=false)
 input bool             InpBBTpAsRR         = true;          // true = TP = SL x InpBBFixedRR for BB and BBMA (ignores the TP points above)
 input double           InpBBFixedRR        = 3.0;           // RR for BB / BBMA fixed mode (3.0 = 1:3)
+input double           InpBBRR_M15         = 1.0;           // BB / BBMA on M15 ONLY: TP = SL x this (1.0 = 1:1). H1/H4 use InpBBFixedRR
 input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed mode: skip if spread > this % of SL (200 pts spread vs 10000 pts R = 2%)           // Skip if reward/risk below this
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
@@ -182,7 +183,7 @@ input bool             InpTrailOnTP1       = true;          // Start trailing af
 input int              InpLockTriggerPts   = 12000;         // PROFIT LOCK: when profit reaches this many points ... (0 = off)
 input int              InpLockPts          = 10000;         // ... move SL to entry +/- this many points (locks profit). Must be < trigger
 input bool             InpBBLockOn         = true;          // BB / BBMA orders use their own 3-stage profit-lock ladder below
-input int              InpBBLock1Trig      = 12000;         // BB/BBMA stage 1: profit >= this (points) ...
+input int              InpBBLock1Trig      = 20000;         // BB/BBMA stage 1: profit >= this (points) ...
 input int              InpBBLock1Pts       = 10000;         // ... move SL to entry +/- this (points)
 input int              InpBBLock2Trig      = 37500;         // stage 2: 1.5R of a 25000-pt SL ...
 input int              InpBBLock2Pts       = 25000;         // ... lock +1R
@@ -1266,7 +1267,7 @@ int OpenBB(const bool isLong, const int src, const string tag)
          if(InpBBTarget == BBTP_OPPOSITE)
             tgt = isLong ? b.upper : b.lower;
      }
-   double tpD = fixedR ? (InpBBTpAsRR ? slD * InpBBFixedRR : MathMax((hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point, minD)) : slD * InpBBRR;
+   double tpD = fixedR ? (InpBBTpAsRR ? slD * (idx == 1 ? InpBBRR_M15 : InpBBFixedRR) : MathMax((hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point, minD)) : slD * InpBBRR;
    if(!fixedR && tgt > 0 && ((isLong && tgt > entry) || (!isLong && tgt < entry)))
       tpD = MathAbs(tgt - entry);
    tpD = MathMax(tpD, minD);
@@ -1372,7 +1373,7 @@ int OpenBMA(const bool isLong, const int src, const string tag)
    if(InpBMAFixedMode)
      {
       slD = (hiTF ? InpBBSlPtsH : InpBBSlPtsM) * _Point;
-      tpD = InpBBTpAsRR ? slD * InpBBFixedRR : (hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point;
+      tpD = InpBBTpAsRR ? slD * (idx == 1 ? InpBBRR_M15 : InpBBFixedRR) : (hiTF ? InpBBTpPtsH : InpBBTpPtsM) * _Point;
      }
    else
      {
