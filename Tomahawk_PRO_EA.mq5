@@ -54,7 +54,7 @@ input bool             InpSimpleUseRR      = true;          // TP = SL x RR (ign
 input double           InpRRNormal         = 3.0;           // RR for a normal signal (TP = 2 x SL)
 input double           InpRRFull           = 3.0;           // RR when ALL conditions agree (TP = 3 x SL)
 input double           InpFullConfScore    = 1.0;           // Score needed for "ALL conditions" (1.00 = Trend+RSI zone+GSR+Volume+Fib all agree)
-input int              InpMaxOpenTotal     = 2;             // Simple mode: max open orders in total (1 per signal source)
+input int              InpMaxOpenTotal     = 1;             // Simple mode: max open orders in total (1 per signal source)
 
 input group "=== Which signals open orders ==="
 input bool             InpTradeM15         = true;          // Trade BUY/SELL (M15)
@@ -2173,7 +2173,8 @@ void Process()
    srcOn[11] = InpBMA_H1 ? 1 : 0;
    srcOn[12] = InpBMA_H4 ? 1 : 0;
    int s = InpClosedBar ? 1 : 0;
-   for(int i = 0; i < 13; i++)
+   bool openedNow = false;
+   for(int i = 0; i < 13 && !openedNow; i++)
      {
       if(!srcOn[i])
          continue;
@@ -2188,6 +2189,12 @@ void Process()
          Print("Tomahawk: signal src=", i, " ", d == 0 ? "BUY" : "SELL", " -> result=", r, " | ", g_lastAction);
          if(r != R_RETRY)
             g_lastTrig[i][d] = bt;
+         if(r == R_OPENED)
+           {
+            g_lastOpenTime = TimeCurrent();   // cooldown for every source
+            openedNow = true;
+            break;
+           }
         }
      }
 
