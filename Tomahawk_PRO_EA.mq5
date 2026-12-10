@@ -66,7 +66,7 @@ input bool             InpRequireFib       = true;          // Full mode: requir
 input bool             InpFibGateM15       = true;          // M15 BUY/SELL only when H4 Fib TP is valid (= TradingView alert "BUY/SELL NOW (M15)")
 
 input group "=== Bollinger Bands entries (BB) ==="
-input bool             InpBB_M5            = true;          // Trade BB signals on M5
+input bool             InpBB_M5            = false;          // Trade BB signals on M5 (off: BB starts from M15)
 input bool             InpBB_M15           = true;          // Trade BB signals on M15
 input bool             InpBB_H1            = true;          // Trade BB signals on H1
 input bool             InpBB_H4            = true;          // Trade BB signals on H4
@@ -91,7 +91,7 @@ input double           InpBBMaxSpreadPctR  = 25.0;          // Fixed mode: skip 
 input double           InpBBLot            = 0.01;          // Lot per BB order (LOT_FIXED mode)
 
 input group "=== BBMA (Oma Ally) entries ==="
-input bool             InpBMA_M5           = true;          // Trade BBMA signals on M5
+input bool             InpBMA_M5           = false;          // Trade BBMA signals on M5 (off: BBMA starts from M15)
 input bool             InpBMA_M15          = true;          // Trade BBMA signals on M15
 input bool             InpBMA_H1           = true;          // Trade BBMA signals on H1
 input bool             InpBMA_H4           = true;          // Trade BBMA signals on H4
