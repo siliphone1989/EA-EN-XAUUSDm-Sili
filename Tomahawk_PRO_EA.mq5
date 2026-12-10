@@ -181,6 +181,13 @@ input bool             InpUseTrailing      = true;          // Use trailing SL
 input bool             InpTrailOnTP1       = true;          // Start trailing after TP1
 input int              InpLockTriggerPts   = 12000;         // PROFIT LOCK: when profit reaches this many points ... (0 = off)
 input int              InpLockPts          = 10000;         // ... move SL to entry +/- this many points (locks profit). Must be < trigger
+input bool             InpBBLockOn         = true;          // BB / BBMA orders use their own 3-stage profit-lock ladder below
+input int              InpBBLock1Trig      = 12000;         // BB/BBMA stage 1: profit >= this (points) ...
+input int              InpBBLock1Pts       = 10000;         // ... move SL to entry +/- this (points)
+input int              InpBBLock2Trig      = 37500;         // stage 2: 1.5R of a 25000-pt SL ...
+input int              InpBBLock2Pts       = 25000;         // ... lock +1R
+input int              InpBBLock3Trig      = 56250;         // stage 3: 2.25R ...
+input int              InpBBLock3Pts       = 50000;         // ... lock +2R
 input double           InpTrailAtrMult     = 1.5;           // Trail = ATR x
 input double           InpMaxRiskCapPct    = 15.0;          // Skip trade if SL loss > this % of equity (0=off)
 input double           InpMaxDailyLossPct  = 15.0;           // Stop opening new trades if today's loss >= this % of balance (0=off)
@@ -1673,11 +1680,9 @@ void ManagePositions()
 //==================================================================
 //  STATS (today)
 //==================================================================
-//--- PROFIT LOCK for every order of this EA: profit >= trigger points -> SL = entry +/- lock points
+//--- PROFIT LOCK: normal orders use one stage (InpLockTriggerPts/InpLockPts); BB/BBMA orders use a 3-stage ladder
 void ManageProfitLock()
   {
-   if(InpLockTriggerPts <= 0 || InpLockPts <= 0 || InpLockPts >= InpLockTriggerPts)
-      return;
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double minD = MinStopDist();
    int dg = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
@@ -1694,9 +1699,28 @@ void ManageProfitLock()
       double tpv = PositionGetDouble(POSITION_TP);
       double px = lg ? bid : ask;
       double profPts = (lg ? px - op : op - px) / _Point;
-      if(profPts < InpLockTriggerPts)
+
+      int trg[3], lkp[3];
+      if(InpBBLockOn && IsBBPos())
+        {
+         trg[0] = InpBBLock1Trig; lkp[0] = InpBBLock1Pts;
+         trg[1] = InpBBLock2Trig; lkp[1] = InpBBLock2Pts;
+         trg[2] = InpBBLock3Trig; lkp[2] = InpBBLock3Pts;
+        }
+      else
+        {
+         trg[0] = InpLockTriggerPts; lkp[0] = InpLockPts;
+         trg[1] = 0; lkp[1] = 0;
+         trg[2] = 0; lkp[2] = 0;
+        }
+      int bestLock = 0;
+      for(int k = 0; k < 3; k++)
+         if(trg[k] > 0 && lkp[k] > 0 && lkp[k] < trg[k] && profPts >= trg[k] && lkp[k] > bestLock)
+            bestLock = lkp[k];
+      if(bestLock <= 0)
          continue;
-      double lockSL = NormalizeDouble(lg ? op + InpLockPts * _Point : op - InpLockPts * _Point, dg);
+
+      double lockSL = NormalizeDouble(lg ? op + bestLock * _Point : op - bestLock * _Point, dg);
       bool better = (sl == 0) || (lg ? lockSL > sl + _Point : lockSL < sl - _Point);
       if(!better)
          continue;
@@ -1704,8 +1728,8 @@ void ManageProfitLock()
          continue;
       if(g_trade.PositionModify(tk, lockSL, tpv))
         {
-         g_lastAction = StringFormat("LOCK %s SL -> +%d pts", lg ? "BUY" : "SELL", InpLockPts);
-         Print("Tomahawk: profit lock ticket ", tk, " SL=", DoubleToString(lockSL, dg), " (profit ", DoubleToString(profPts, 0), " pts)");
+         g_lastAction = StringFormat("LOCK %s SL -> +%d pts", lg ? "BUY" : "SELL", bestLock);
+         Print("Tomahawk: profit lock ticket ", tk, " SL=", DoubleToString(lockSL, dg), " (profit ", DoubleToString(profPts, 0), " pts, lock +", bestLock, ")");
         }
      }
   }
