@@ -61,6 +61,7 @@ input bool   InpStartPaused     = false;   // start with new entries paused
 #define PFX "LNWD_"
 void DrawDash();
 void ClearDash();
+void RemoveDash();
 CTrade trade;
 
 struct TfCtx
@@ -77,7 +78,7 @@ int    g_chartH[4];
 string g_chartNames[4];
 int    g_period[4];
 datetime g_lastFail = 0;
-bool     g_paused = false, g_minimized = false;
+bool     g_paused = false, g_minimized = false, g_dead = false;
 string   g_lastAction = "-", g_lastResult = "-";
 int      g_iter = 0;
 datetime g_lastLogT = 0;
@@ -139,6 +140,7 @@ int OnInit()
          }
       }
    }
+   g_dead=false;
    g_paused=InpStartPaused;
    EventSetTimer(1);
    DrawDash();
@@ -146,15 +148,28 @@ int OnInit()
    return INIT_SUCCEEDED;
 }
 //+------------------------------------------------------------------+
+void RemoveDash()
+{
+   // delete every object whose name starts with the dashboard prefix (reverse order, then sweep)
+   for(int i=ObjectsTotal(0,-1,-1)-1;i>=0;i--)
+   {
+      string nm=ObjectName(0,i,-1,-1);
+      if(StringFind(nm,PFX)==0) ObjectDelete(0,nm);
+   }
+   ObjectsDeleteAll(0,PFX);
+   ChartRedraw(0);
+}
 void OnDeinit(const int reason)
 {
+   g_dead=true;
    EventKillTimer();
+   RemoveDash();                       // dashboard disappears as soon as the EA is removed
    for(int k=0;k<4;k++)
       if(g_chartNames[k]!="") ChartIndicatorDelete(0,0,g_chartNames[k]);
    for(int k=0;k<4;k++) if(g_chartH[k]!=INVALID_HANDLE) IndicatorRelease(g_chartH[k]);
    for(int i=0;i<2;i++)
       for(int k=0;k<4;k++) if(g_tf[i].h[k]!=INVALID_HANDLE) IndicatorRelease(g_tf[i].h[k]);
-   ObjectsDeleteAll(0,PFX);
+   RemoveDash();
 }
 //+------------------------------------------------------------------+
 bool GetEma(int i,double &e55,double &e253,double &e720,double &e1440)
@@ -489,11 +504,11 @@ void PushLog()
    g_log[0].act=g_lastAction;
    if(g_logCnt<20) g_logCnt++;
 }
-void ClearDash(){ ObjectsDeleteAll(0,PFX); }
+void ClearDash(){ RemoveDash(); }
 
 void DrawDash()
 {
-   if(!InpShowDash) return;
+   if(!InpShowDash || g_dead) return;
    const int pad=8,W=920,LH=18;
    int X=InpPanelX,Y=InpPanelY;
    int cw=(W-4*pad)/3;
