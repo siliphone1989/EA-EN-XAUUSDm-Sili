@@ -121,13 +121,21 @@ int OnInit()
    for(int k=0;k<4;k++){ g_chartH[k]=INVALID_HANDLE; g_chartNames[k]=""; }
    if(InpDrawEMA)
    {
-      for(int k=0;k<4;k++)
+      // coloured indicator LnW_EMA (55 light-blue, 253 yellow, 720 purple, 1440 white)
+      g_chartH[0]=iCustom(_Symbol,_Period,"LnW_EMA",g_period[0],g_period[1],g_period[2],g_period[3]);
+      if(g_chartH[0]!=INVALID_HANDLE && ChartIndicatorAdd(0,0,g_chartH[0]))
       {
-         g_chartH[k]=iMA(_Symbol,_Period,g_period[k],0,MODE_EMA,PRICE_CLOSE);
-         if(g_chartH[k]!=INVALID_HANDLE && ChartIndicatorAdd(0,0,g_chartH[k]))
+         int n=ChartIndicatorsTotal(0,0);
+         g_chartNames[0]=ChartIndicatorName(0,0,n-1);
+      }
+      else
+      {
+         Print("LnW_EMA indicator not found - compile LnW_EMA.mq5 (Indicators folder). Using plain EMAs (no colours).");
+         for(int k=0;k<4;k++)
          {
-            int n=ChartIndicatorsTotal(0,0);
-            g_chartNames[k]=ChartIndicatorName(0,0,n-1);
+            g_chartH[k]=iMA(_Symbol,_Period,g_period[k],0,MODE_EMA,PRICE_CLOSE);
+            if(g_chartH[k]!=INVALID_HANDLE && ChartIndicatorAdd(0,0,g_chartH[k]))
+               g_chartNames[k]=ChartIndicatorName(0,0,ChartIndicatorsTotal(0,0)-1);
          }
       }
    }
