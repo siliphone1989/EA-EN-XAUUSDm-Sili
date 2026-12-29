@@ -26,6 +26,7 @@ input int    InpEma2            = 253;
 input int    InpEma3            = 720;     // entry level 1
 input int    InpEma4            = 1440;    // entry level 2
 input bool   InpDrawEMA         = true;    // show the 4 EMAs on the chart (every TF)
+input int    InpEmaBars         = 500;     // how many bars of EMA lines to draw
 
 //--- trading
 input bool   InpTradeM5         = true;
@@ -62,6 +63,8 @@ input bool   InpStartPaused     = false;   // start with new entries paused
 void DrawDash();
 void ClearDash();
 void RemoveDash();
+void RemoveEmaLines();
+void DrawEma(const bool full);
 CTrade trade;
 
 struct TfCtx
@@ -122,27 +125,13 @@ int OnInit()
    for(int k=0;k<4;k++){ g_chartH[k]=INVALID_HANDLE; g_chartNames[k]=""; }
    if(InpDrawEMA)
    {
-      // coloured indicator LnW_EMA (55 light-blue, 253 yellow, 720 purple, 1440 white)
-      g_chartH[0]=iCustom(_Symbol,_Period,"LnW_EMA",g_period[0],g_period[1],g_period[2],g_period[3]);
-      if(g_chartH[0]!=INVALID_HANDLE && ChartIndicatorAdd(0,0,g_chartH[0]))
-      {
-         int n=ChartIndicatorsTotal(0,0);
-         g_chartNames[0]=ChartIndicatorName(0,0,n-1);
-      }
-      else
-      {
-         Print("LnW_EMA indicator not found - compile LnW_EMA.mq5 (Indicators folder). Using plain EMAs (no colours).");
-         for(int k=0;k<4;k++)
-         {
-            g_chartH[k]=iMA(_Symbol,_Period,g_period[k],0,MODE_EMA,PRICE_CLOSE);
-            if(g_chartH[k]!=INVALID_HANDLE && ChartIndicatorAdd(0,0,g_chartH[k]))
-               g_chartNames[k]=ChartIndicatorName(0,0,ChartIndicatorsTotal(0,0)-1);
-         }
-      }
+      for(int k=0;k<4;k++)
+         g_chartH[k]=iMA(_Symbol,_Period,g_period[k],0,MODE_EMA,PRICE_CLOSE);   // data only, lines are drawn by the EA
    }
    g_dead=false;
    g_paused=InpStartPaused;
    EventSetTimer(1);
+   DrawEma(true);
    DrawDash();
    Print("EA-lnW started on ",_Symbol," chart TF=",EnumToString(_Period));
    return INIT_SUCCEEDED;
@@ -163,6 +152,7 @@ void OnDeinit(const int reason)
 {
    g_dead=true;
    EventKillTimer();
+   RemoveEmaLines();
    RemoveDash();                       // dashboard disappears as soon as the EA is removed
    for(int k=0;k<4;k++)
       if(g_chartNames[k]!="") ChartIndicatorDelete(0,0,g_chartNames[k]);
@@ -680,6 +670,7 @@ void DrawDash()
 //+------------------------------------------------------------------+
 void OnTimer()
 {
+   DrawEma(false);
    PushLog();
    DrawDash();
 }
@@ -706,5 +697,66 @@ void OnChartEvent(const int id,const long &lparam,const double &dparam,const str
       ClearDash();
       DrawDash();
    }
+}
+//+------------------------------------------------------------------+
+
+//+------------------------------------------------------------------+
+//| EMA lines drawn by the EA itself (fixed colours, every TF)       |
+//+------------------------------------------------------------------+
+#define EPFX "LNWE_"
+datetime g_emaBar = 0;
+void RemoveEmaLines()
+{
+   for(int i=ObjectsTotal(0,-1,-1)-1;i>=0;i--)
+   {
+      string nm=ObjectName(0,i,-1,-1);
+      if(StringFind(nm,EPFX)==0) ObjectDelete(0,nm);
+   }
+}
+void SetSeg(const string nm,const datetime t1,const double v1,const datetime t2,const double v2,const color c,const int w)
+{
+   if(ObjectFind(0,nm)<0)
+   {
+      ObjectCreate(0,nm,OBJ_TREND,0,t1,v1,t2,v2);
+      ObjectSetInteger(0,nm,OBJPROP_RAY_RIGHT,false);
+      ObjectSetInteger(0,nm,OBJPROP_RAY_LEFT,false);
+      ObjectSetInteger(0,nm,OBJPROP_SELECTABLE,false);
+      ObjectSetInteger(0,nm,OBJPROP_HIDDEN,true);
+      ObjectSetInteger(0,nm,OBJPROP_BACK,true);
+      ObjectSetInteger(0,nm,OBJPROP_COLOR,c);
+      ObjectSetInteger(0,nm,OBJPROP_WIDTH,w);
+   }
+   else
+   {
+      ObjectSetInteger(0,nm,OBJPROP_TIME,0,t1);  ObjectSetDouble(0,nm,OBJPROP_PRICE,0,v1);
+      ObjectSetInteger(0,nm,OBJPROP_TIME,1,t2);  ObjectSetDouble(0,nm,OBJPROP_PRICE,1,v2);
+   }
+}
+void DrawEma(const bool full)
+{
+   if(!InpDrawEMA || g_dead) return;
+   datetime t0=iTime(_Symbol,_Period,0);
+   bool redraw=full || t0!=g_emaBar;
+   g_emaBar=t0;
+   color col[4]={C'135,206,250',C'255,235,0',C'170,70,255',C'255,255,255'};   // 55 light-blue, 253 yellow, 720 purple, 1440 white
+   int   wid[4]={1,1,2,2};
+   int N=MathMax(10,InpEmaBars);
+   datetime t[];
+   ArraySetAsSeries(t,true);
+   if(CopyTime(_Symbol,_Period,0,N+1,t)<N+1){ g_emaBar=0; return; }
+   int last=redraw?N-1:0;
+   for(int k=0;k<4;k++)
+   {
+      if(g_chartH[k]==INVALID_HANDLE) continue;
+      double b[];
+      ArraySetAsSeries(b,true);
+      if(CopyBuffer(g_chartH[k],0,0,N+1,b)<N+1){ g_emaBar=0; continue; }
+      for(int i=0;i<=last;i++)
+      {
+         if(b[i]<=0 || b[i+1]<=0 || b[i]==EMPTY_VALUE || b[i+1]==EMPTY_VALUE) continue;
+         SetSeg(EPFX+IntegerToString(k)+"_"+IntegerToString(i),t[i+1],b[i+1],t[i],b[i],col[k],wid[k]);
+      }
+   }
+   if(redraw) ChartRedraw(0);
 }
 //+------------------------------------------------------------------+
